@@ -81,7 +81,9 @@ final class HealthKitService {
 
     // MARK: Reading
 
-    func workouts(since start: Date) async throws -> [Workout] {
+    /// Runs, yoga and strength workouts recorded since `start`. Effort costs a query or two per workout,
+    /// and Health counts every one against the app, so it is looked up only where `needsEffort` says.
+    func workouts(since start: Date, needsEffort: (HKWorkout) -> Bool) async throws -> [Workout] {
         let predicate = HKQuery.predicateForSamples(withStart: start, end: nil, options: .strictStartDate)
         let activities = NSCompoundPredicate(orPredicateWithSubpredicates: [
             HKQuery.predicateForWorkouts(with: .running),
@@ -101,7 +103,7 @@ final class HealthKitService {
             default: .strength
             }
             let distance = workout.statistics(for: distanceType)?.sumQuantity()?.doubleValue(for: .meterUnit(with: .kilo))
-            let (effort, estimated) = try await effortScore(for: workout)
+            let (effort, estimated) = needsEffort(workout) ? try await effortScore(for: workout) : (nil, false)
             let heartRate = workout.statistics(for: heartRateType)?.averageQuantity()?.doubleValue(for: beatsPerMinute)
             let energy = workout.statistics(for: activeEnergyType)?.sumQuantity()?.doubleValue(for: .kilocalorie())
             let external = (workout.metadata?[HKMetadataKeyExternalUUID] as? String).flatMap(UUID.init(uuidString:))
@@ -135,6 +137,41 @@ final class HealthKitService {
             return (sample.quantity.doubleValue(for: .appleEffortScore()), true)
         }
         return (nil, false)
+    }
+
+    private struct EffortSample {
+        let start: Date
+        let end: Date
+        let value: Double
+        let isRated: Bool
+    }
+
+    /// Every rated and estimated effort since `start`, in two queries rather than two per workout.
+    private func effortSamples(since start: Date) async throws -> [EffortSample] {
+        let window = HKQuery.predicateForSamples(withStart: start, end: nil)
+        var samples: [EffortSample] = []
+        for (type, isRated) in [(effortType, true), (estimatedEffortType, false)] {
+            let found = try await HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: window)], sortDescriptors: []).result(for: store)
+            samples += found.map { EffortSample(start: $0.startDate, end: $0.endDate, value: $0.quantity.doubleValue(for: .appleEffortScore()), isRated: isRated) }
+        }
+        return samples
+    }
+
+    /// Whether a workout's effort may have changed since it was copied onto its session. An effort
+    /// related to a workout falls within it, so the samples overlapping the workout, ranked as
+    /// `effortScore` ranks them, say what its effort would be. Another workout's effort overlapping
+    /// this one only costs a lookup that changes nothing.
+    private static func effortMayDiffer(for workout: HKWorkout, from rpe: Double?, among samples: [EffortSample]) -> Bool {
+        let overlapping = samples.filter { $0.start <= workout.endDate && $0.end >= workout.startDate }
+        let latest = overlapping.filter(\.isRated).max { $0.start < $1.start }
+            ?? overlapping.filter { !$0.isRated }.max { $0.start < $1.start }
+        guard let latest else { return false }
+        return latest.value != rpe
+    }
+
+    /// A lifting session logged here was rated when it finished, so Health's effort never replaces it.
+    private static func effortApplies(to session: TrainingSession) -> Bool {
+        !(session.modality == .strength && session.loggedSetCount > 0)
     }
 
     /// The most recent bodyweight in Health, if any.
@@ -207,7 +244,10 @@ final class HealthKitService {
             }
             // The watch recorded this session already, or ended its workout before it was finished here.
             func watchWorkout() async throws -> Workout? {
-                let recorded = try await workouts(since: calendar.startOfDay(for: session.date)).filter {
+                let effortApplies = Self.effortApplies(to: session)
+                let recorded = try await workouts(since: calendar.startOfDay(for: session.date)) { [self] in
+                    effortApplies && !isOwn($0)
+                }.filter {
                     $0.modality == .strength && !$0.isOwn && calendar.isDate($0.start, inSameDayAs: session.date)
                 }
                 return recorded.first { $0.externalID == session.id }
@@ -369,8 +409,32 @@ final class HealthKitService {
     /// Workouts Cadence saved itself are skipped. A watch recording of a session Cadence already
     /// saved replaces Cadence's copy, so the session is not in Health twice, and takes its rating.
     /// A session the watch recorded live whose workout is overdue is saved as Cadence's estimate.
+    /// One sync at a time: a call made while one runs waits for it and gets its summary, so the
+    /// launch and the app coming to the front never reconcile the same workouts twice at once.
     @discardableResult
     func sync(days: Int = 90, in context: ModelContext, coordinator: PlanCoordinator) async -> SyncSummary {
+        guard !isSyncing else { return await withCheckedContinuation { waiting.append($0) } }
+        isSyncing = true
+        let summary = await reconcile(days: days, in: context, coordinator: coordinator)
+        isSyncing = false
+        let waiters = waiting
+        waiting = []
+        for waiter in waiters { waiter.resume(returning: summary) }
+        return summary
+    }
+
+    /// The sync when Cadence opens or comes to the front, skipped within a few minutes of the last
+    /// one: the app comes to the front between every set, and Health holds each read against it.
+    func syncIfDue(in context: ModelContext, coordinator: PlanCoordinator) async {
+        if let lastSync, Date.now.timeIntervalSince(lastSync) < Self.automaticSyncInterval { return }
+        await sync(in: context, coordinator: coordinator)
+    }
+
+    private static let automaticSyncInterval: TimeInterval = 5 * 60
+    private var isSyncing = false
+    private var waiting: [CheckedContinuation<SyncSummary, Never>] = []
+
+    private func reconcile(days: Int, in context: ModelContext, coordinator: PlanCoordinator) async -> SyncSummary {
         guard state == .ready || (isEnabled && state == .notRequested) else { return SyncSummary() }
         if state == .notRequested { state = .ready }
         // Heart rate and saving strength workouts arrived after the first permission request; ask once for anything new.
@@ -402,9 +466,17 @@ final class HealthKitService {
             if let readings = try? await recoveryReadings() {
                 coordinator.updateRecovery(RecoveryAnalysis.status(from: readings, asOf: .now, calendar: calendar), in: context)
             }
-            let recorded = try await workouts(since: since).filter { !$0.isOwn }
-            let recordedIDs = Set(recorded.map(\.id.uuidString))
             let sessions = (try? context.fetch(FetchDescriptor<TrainingSession>(predicate: #Predicate { $0.date >= since }))) ?? []
+            let linked = Dictionary(sessions.compactMap { session in session.healthWorkoutID.map { ($0, session) } }) { first, _ in first }
+            // Effort is looked up for a workout new to Cadence, and for a linked one only when Health
+            // holds an effort for it that its session does not have yet.
+            let efforts = try await effortSamples(since: since)
+            let recorded = try await workouts(since: since) { [self] workout in
+                guard !isOwn(workout) else { return false }
+                guard let session = linked[workout.uuid.uuidString] else { return true }
+                return Self.effortApplies(to: session) && Self.effortMayDiffer(for: workout, from: session.rpe, among: efforts)
+            }.filter { !$0.isOwn }
+            let recordedIDs = Set(recorded.map(\.id.uuidString))
             var replaced: [String] = []
             var rated: [(workoutID: String, effort: Double?)] = []
             for workout in recorded {
@@ -492,9 +564,7 @@ final class HealthKitService {
             let rounded = (km * 10).rounded() / 10
             if session.distanceKm != rounded { session.distanceKm = rounded; changed = true }
         }
-        // A lifting session logged here was rated when it finished; Health holds a copy of that rating.
-        let effortApplies = !(session.modality == .strength && session.loggedSetCount > 0)
-        if let effort = workout.effort, effortApplies, session.rpe != effort { session.rpe = effort; changed = true }
+        if let effort = workout.effort, Self.effortApplies(to: session), session.rpe != effort { session.rpe = effort; changed = true }
         if let heartRate = workout.averageHeartRate, session.averageHeartRate != heartRate.rounded() { session.averageHeartRate = heartRate.rounded(); changed = true }
         if let energy = workout.activeKilocalories, session.activeKilocalories != energy.rounded() { session.activeKilocalories = energy.rounded(); changed = true }
         return changed

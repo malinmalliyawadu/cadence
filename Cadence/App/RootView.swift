@@ -31,13 +31,13 @@ struct RootView: View {
             _ = coordinator.profile(in: context)
             await importFromLaunchArguments()
             await coordinator.refreshForecast(in: context)
-            await health.sync(in: context, coordinator: coordinator)
+            await health.syncIfDue(in: context, coordinator: coordinator)
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             rest.sync()
             guard health.isEnabled else { return }
-            Task { await health.sync(in: context, coordinator: coordinator) }
+            Task { await health.syncIfDue(in: context, coordinator: coordinator) }
         }
     }
 
