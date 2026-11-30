@@ -7,7 +7,7 @@ and the weather, generates every strength session, and progresses load from reps
 ## Layout
 
 - `Packages/TrainingEngine` - pure Swift, Foundation only, all the maths. `swift test` runs
-  133 tests in under a second. Everything that decides what to train lives here, never in views.
+  138 tests in under a second. Everything that decides what to train lives here, never in views.
   - `Strength/Progression.swift` - RIR-driven load prescription (see below).
   - `Strength/WorkoutGenerator.swift` - six-slot session builder with focus, antagonist and balance slots, plus the
     movements the athlete always wants in an upper or lower session (Settings, In every session).
@@ -21,7 +21,7 @@ and the weather, generates every strength session, and progresses load from reps
   - `Strength/ExerciseTrend.swift` - a movement over time: one point per session (e1RM with bodyweight for bodyweight
     movements, top set, volume), bests, and a window's change and direction from a least-squares slope (half a percent
     of the mean a week).
-  - `Strength/SchemePresets.swift` - per-session scheme switches (Heavy, Strength, Hypertrophy, Volume, Pump) and the weight for a new rep range from the latest e1RM, deload kept.
+  - `Strength/SchemePresets.swift` - per-session scheme switches (Heavy, Strength, Hypertrophy, Volume, Pump) and the weight for a new rep range from the e1RM progression works from, deload kept.
   - `Load/TrainingLoad.swift` - session-RPE load, EWMA acute:chronic ratio, monotony, strain, readiness.
   - `Load/Recovery.swift` - today's recovery from HRV, resting heart rate and sleep against the athlete's own baselines.
   - `Planning/WeekPlanner.swift` - weekly load budget, then exhaustive scored search over day assignments.
@@ -135,7 +135,10 @@ Run the parser over a real file: `CADENCE_EXPORT=~/Downloads/WorkoutExport.csv s
   The next prescription is the load that puts the bottom of the rep range at the target RIR.
   Where several sets are rated (older logs) the median is used; where none are (imports, or the
   athlete stopped early) the last working set is assumed to land on the target. Jumps are capped at two increments.
-  Three sessions without e1RM growth trigger a 10% deload. Bodyweight movements progress on
+  Three sessions without e1RM growth trigger a 10% deload, off the best of those three (where the athlete
+  stalled, not the worst day). A deload session is remembered (`PlannedExercise.isDeload`): it never sets the
+  estimate or counts toward a stall, so the session after it picks up from the best before it, and the stall
+  count starts again. Without that a light deload estimates low and deloads again every week. Bodyweight movements progress on
   bodyweight plus added load, so dips and pull-ups are not stuck at "0 kg".
 - **One load scale for everything.** Session RPE times minutes (Foster). Every session takes the
   athlete's 1 to 10 rating, on Apple's Workout Effort Score scale. Finishing a strength session asks for

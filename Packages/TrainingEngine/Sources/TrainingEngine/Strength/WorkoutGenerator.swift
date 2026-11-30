@@ -152,7 +152,8 @@ public enum WorkoutGenerator {
                 targetRIR: slot.scheme.rir,
                 weightKg: progression.weightKg,
                 isFocus: isFocus,
-                rationale: progression.rationale
+                rationale: progression.rationale,
+                isDeload: progression.decision == .deload
             ))
         }
 
@@ -195,7 +196,8 @@ public enum WorkoutGenerator {
             targetRIR: scheme.rir,
             weightKg: progression.weightKg,
             isFocus: false,
-            rationale: progression.rationale
+            rationale: progression.rationale,
+            isDeload: progression.decision == .deload
         )
     }
 
