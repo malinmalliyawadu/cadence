@@ -59,4 +59,12 @@ struct StrengthWorkoutRecordTests {
         #expect(StrengthWorkoutRecord.estimateIsDue(recordedLive: true, completedAt: start, now: minutes(180)))
         #expect(StrengthWorkoutRecord.estimateIsDue(recordedLive: true, completedAt: start, now: minutes(60 * 24)))
     }
+
+    @Test func watchWorkoutCoversAnOverlappingEstimateOnly() {
+        let t = Date(timeIntervalSince1970: 1_000_000)
+        func at(_ minutes: Double) -> Date { t.addingTimeInterval(minutes * 60) }
+        #expect(StrengthWorkoutRecord.watchWorkout(from: at(0), to: at(65), covers: at(5), to: at(60)))
+        #expect(StrengthWorkoutRecord.watchWorkout(from: at(10), to: at(70), covers: at(-30), to: at(-2)))
+        #expect(!StrengthWorkoutRecord.watchWorkout(from: at(0), to: at(60), covers: at(300), to: at(360)))
+    }
 }

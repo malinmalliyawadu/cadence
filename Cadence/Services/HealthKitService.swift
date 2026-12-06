@@ -471,11 +471,13 @@ final class HealthKitService {
             // Effort is looked up for a workout new to Cadence, and for a linked one only when Health
             // holds an effort for it that its session does not have yet.
             let efforts = try await effortSamples(since: since)
-            let recorded = try await workouts(since: since) { [self] workout in
+            let found = try await workouts(since: since) { [self] workout in
                 guard !isOwn(workout) else { return false }
                 guard let session = linked[workout.uuid.uuidString] else { return true }
                 return Self.effortApplies(to: session) && Self.effortMayDiffer(for: workout, from: session.rpe, among: efforts)
-            }.filter { !$0.isOwn }
+            }
+            let recorded = found.filter { !$0.isOwn }
+            let ownLifts = found.filter { $0.isOwn && $0.modality == .strength }
             let recordedIDs = Set(recorded.map(\.id.uuidString))
             var replaced: [String] = []
             var rated: [(workoutID: String, effort: Double?)] = []
@@ -534,6 +536,7 @@ final class HealthKitService {
                 try await deleteOwnEffort(on: workout)
                 try await rate(workout, as: effort)
             }
+            try await removeSupersededEstimates(ownLifts, by: recorded, among: sessions, in: context)
             // A session the watch recorded whose workout never came: Cadence saves its estimate after all.
             if store.authorizationStatus(for: workoutType) == .sharingAuthorized {
                 let overdue = sessions.filter { session in
@@ -552,6 +555,24 @@ final class HealthKitService {
             lastMessage = "Apple Health sync failed: \(error.localizedDescription)"
         }
         return summary
+    }
+
+    /// Deletes Cadence's own strength workouts that a watch recording covers. Replacing an estimate
+    /// when the watch's workout is linked happens once, so a delete that failed, or a save that
+    /// overlapped a sync, would leave both in Fitness for good; this runs every sync and takes
+    /// back whatever is left, unlinking it from its session first.
+    private func removeSupersededEstimates(_ own: [Workout], by watch: [Workout], among sessions: [TrainingSession], in context: ModelContext) async throws {
+        for estimate in own {
+            let covered = watch.contains {
+                $0.modality == .strength
+                    && StrengthWorkoutRecord.watchWorkout(from: $0.start, to: $0.end, covers: estimate.start, to: estimate.end)
+            }
+            guard covered, let stored = try await storedWorkout(id: estimate.id.uuidString), isOwn(stored) else { continue }
+            let id = estimate.id.uuidString
+            for session in sessions where session.healthWorkoutID == id { session.healthWorkoutID = nil }
+            try context.save()
+            try await delete(stored)
+        }
     }
 
     /// Copies duration, distance, effort, heart rate and energy onto a session. Returns true if anything changed.
