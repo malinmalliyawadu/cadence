@@ -44,4 +44,14 @@ public enum StrengthWorkoutRecord {
     public static func estimateIsDue(recordedLive: Bool, completedAt: Date, now: Date) -> Bool {
         !recordedLive || now.timeIntervalSince(completedAt) >= watchWorkoutGrace
     }
+
+    /// How far apart a watch workout and Cadence's estimate of the same session may sit and still
+    /// be the same lifting: the estimate comes from when sets were logged, the watch's from when
+    /// the workout started and ended.
+    public static let overlapSlack: TimeInterval = 15 * 60
+
+    /// Whether a watch workout is the session an estimate was saved for, so Health holds it once.
+    public static func watchWorkout(from start: Date, to end: Date, covers estimateStart: Date, to estimateEnd: Date) -> Bool {
+        start <= estimateEnd.addingTimeInterval(overlapSlack) && end >= estimateStart.addingTimeInterval(-overlapSlack)
+    }
 }
