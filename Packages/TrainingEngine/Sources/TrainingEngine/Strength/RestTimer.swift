@@ -5,6 +5,11 @@ import Foundation
 /// work the least. The planner's session minutes use the same numbers, so the clock in the gym
 /// and the load model agree.
 public enum RestInterval {
+    /// The athlete's own rest for the movement, else by its role and reps.
+    public static func seconds(for exercise: Exercise, repRange: ClosedRange<Int>) -> Double {
+        exercise.settings.restSeconds ?? seconds(for: exercise.role, repRange: repRange)
+    }
+
     public static func seconds(for role: ExerciseRole, repRange: ClosedRange<Int>) -> Double {
         let heavy = repRange.upperBound <= 6
         let pump = repRange.lowerBound >= 15

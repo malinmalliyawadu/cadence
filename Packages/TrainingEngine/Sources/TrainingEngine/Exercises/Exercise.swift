@@ -24,7 +24,8 @@ public enum MovementPattern: String, Codable, Sendable, CaseIterable, Hashable {
 public enum Equipment: String, Codable, Sendable, CaseIterable, Hashable {
     case barbell, dumbbell, cable, machine, bodyweight, kettlebell, smith
 
-    /// Smallest sensible jump in load for this equipment, in kilograms.
+    /// Smallest sensible jump in load for this equipment, in kilograms. A movement's own step is
+    /// `Exercise.incrementKg`, which the athlete can change.
     public var incrementKg: Double {
         switch self {
         case .barbell: 2.5
@@ -53,10 +54,12 @@ public struct Exercise: Codable, Sendable, Hashable, Identifiable {
     public let equipment: Equipment
     public let role: ExerciseRole
     public let unilateral: Bool
-    /// Conservative load for an athlete with no history on this movement, in kilograms.
-    public let startingWeightKg: Double
+    /// The catalogue's conservative load for an athlete with no history on this movement, in kilograms.
+    public let defaultStartingWeightKg: Double
     /// Seconds for one rep at working tempo, used to estimate session duration.
     public let secondsPerRep: Double
+    /// What the athlete has changed about the movement. The catalogue's own movements have none.
+    public private(set) var settings = ExerciseSettings.standard
 
     public init(
         id: String,
@@ -78,7 +81,7 @@ public struct Exercise: Codable, Sendable, Hashable, Identifiable {
         self.equipment = equipment
         self.role = role
         self.unilateral = unilateral
-        self.startingWeightKg = startingWeightKg
+        defaultStartingWeightKg = startingWeightKg
         self.secondsPerRep = secondsPerRep
     }
 
@@ -86,4 +89,29 @@ public struct Exercise: Codable, Sendable, Hashable, Identifiable {
     public var muscles: [MuscleGroup] { [primary] + secondary }
 
     public func trains(_ group: MuscleGroup) -> Bool { muscles.contains(group) }
+
+    // MARK: As the athlete has set it up
+
+    /// The movement with the athlete's settings, or as the catalogue has it when there are none.
+    public func configured(with settings: ExerciseSettings?) -> Exercise {
+        var copy = self
+        copy.settings = settings ?? .standard
+        return copy
+    }
+
+    /// The jump between one load and the next, in kilograms.
+    public var incrementKg: Double { settings.incrementKg ?? equipment.incrementKg }
+
+    /// The lightest load that can be set up, in kilograms.
+    public var minimumWeightKg: Double { settings.minimumWeightKg ?? 0 }
+
+    /// Load for an athlete with no history on this movement, in kilograms.
+    public var startingWeightKg: Double { settings.startingWeightKg ?? defaultStartingWeightKg }
+
+    /// The heaviest load at or under `weight` that can be set up: whole steps up from the lightest.
+    public func loadable(_ weight: Double) -> Double {
+        guard weight > minimumWeightKg else { return minimumWeightKg }
+        let load = minimumWeightKg + roundToIncrement(weight - minimumWeightKg, increment: incrementKg)
+        return (load * 1000).rounded() / 1000
+    }
 }

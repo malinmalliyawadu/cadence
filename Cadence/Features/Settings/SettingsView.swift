@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Environment(HealthKitService.self) private var health
     @Environment(\.dismiss) private var dismiss
     @Query private var profiles: [AthleteProfile]
+    @Query private var preferences: [ExercisePreference]
     @State private var location = LocationService()
     @State private var confirmWipe = false
     @State private var syncing = false
@@ -92,6 +93,16 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink { MovementsView() } label: {
+                        LabeledContent("All movements", value: preferences.isEmpty ? "" : "\(preferences.count) changed")
+                    }
+                } header: {
+                    Text("Movements").formHeader()
+                } footer: {
+                    Text("Suggest a movement more, less or never, and set its weight step, sets and reps, rest, warm-up and a note.").formFooter()
+                }
+
+                Section {
                     ForEach(BodyHalf.allCases, id: \.self) { half in
                         NavigationLink { AlwaysIncludedView(half: half) } label: {
                             LabeledContent(half.displayName, value: alwaysIncludedSummary(profile.alwaysIncluded(for: half)))
@@ -142,7 +153,7 @@ struct SettingsView: View {
 
                 Section {
                     // A manual nudge is a manual value until Health has a reading taken after it.
-                    Stepper("Bodyweight: \(Format.kg(profile.bodyweightKg)) kg", value: Binding(get: { profile.bodyweightKg }, set: {
+                    Stepper("Bodyweight: \(Format.decimal(profile.bodyweightKg)) kg", value: Binding(get: { profile.bodyweightKg }, set: {
                         profile.bodyweightKg = $0
                         profile.bodyweightFromHealthAt = nil
                         profile.bodyweightEnteredAt = .now

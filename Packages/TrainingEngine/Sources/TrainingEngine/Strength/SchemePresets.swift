@@ -43,6 +43,6 @@ extension Progression {
             let e1rm = latest.sessionOneRepMax(bodyweightKg: base)
         else { return nil }
         let total = load(forOneRepMax: e1rm, reps: reps, rir: rir)
-        return max(0, roundToIncrement(total - base, increment: exercise.equipment.incrementKg))
+        return exercise.loadable(total - base)
     }
 }

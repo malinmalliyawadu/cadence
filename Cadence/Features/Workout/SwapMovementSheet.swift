@@ -49,7 +49,7 @@ struct SwapMovementSheet: View {
             }
             .navigationTitle("Swap \(exercise.name)")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search movement, muscle or equipment")
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movement, muscle or equipment")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
@@ -116,8 +116,9 @@ struct SwapMovementSheet: View {
         let history = coordinator.history(in: context)
         let bodyweight = coordinator.profile(in: context).bodyweightKg
         let readiness = coordinator.readiness(for: exercise, in: context)
+        let slot = coordinator.slotScheme(of: exercise, in: context)
         loads = Dictionary(uniqueKeysWithValues: options.map { option in
-            (option.id, coordinator.prescription(for: option.exercise, in: exercise, history: history, readiness: readiness, bodyweightKg: bodyweight).weightKg)
+            (option.id, coordinator.prescription(for: option.exercise, slot: slot, history: history, readiness: readiness, bodyweightKg: bodyweight).load.weightKg)
         })
     }
 }

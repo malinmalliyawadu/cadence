@@ -64,8 +64,10 @@ public enum RunKind: String, Codable, Sendable, CaseIterable, Hashable {
     }
 }
 
-/// Rounds a weight down to the nearest loadable increment.
+/// Rounds a weight down to the nearest loadable increment. Steps that binary cannot hold exactly
+/// (2.3 kg, a 5 lb plate) neither lose a step to rounding nor leave a trail of decimals.
 public func roundToIncrement(_ weight: Double, increment: Double) -> Double {
     guard increment > 0 else { return weight }
-    return (weight / increment).rounded(.down) * increment
+    let steps = (weight / increment + 1e-6).rounded(.down)
+    return (steps * increment * 1000).rounded() / 1000
 }

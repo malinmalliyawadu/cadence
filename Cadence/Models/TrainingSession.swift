@@ -174,6 +174,12 @@ final class PlannedExercise {
     @Relationship(deleteRule: .cascade, inverse: \SetRecord.exercise) var sets: [SetRecord]
     /// Warm-up sets ticked off, from the lightest. Warm-ups are never logged as sets.
     var warmUpsDone: Int = 0
+    // The sets and reps the planner gave this slot, kept beside the athlete's own for the movement
+    // so that handing it back to the planner can restore them. Nil on sessions planned before this.
+    var plannerSets: Int?
+    var plannerRepLower: Int?
+    var plannerRepUpper: Int?
+    var plannerRIR: Int?
 
     init(prescription: ExercisePrescription, order: Int) {
         exerciseID = prescription.exercise.id
@@ -186,6 +192,7 @@ final class PlannedExercise {
         isFocus = prescription.isFocus
         rationale = prescription.rationale
         sets = []
+        plannerScheme = prescription.plannerScheme
     }
 
     /// For imported history, where there was no prescription.
@@ -202,9 +209,36 @@ final class PlannedExercise {
         self.sets = []
     }
 
+    /// The movement as the catalogue has it: what it is, not how the athlete has set it up. For its
+    /// weight steps, rest or warm-up, use `PlanCoordinator.movement(for:in:)` or `[ExercisePreference].configured`.
     var exercise: Exercise? { ExerciseLibrary.exercise(id: exerciseID) }
     var name: String { exercise?.name ?? exerciseID }
     var repRange: ClosedRange<Int> { repLower...repUpper }
+
+    /// The sets and reps this session calls for.
+    var scheme: SetScheme {
+        get { SetScheme(sets: targetSets, reps: repRange, rir: targetRIR) }
+        set {
+            targetSets = newValue.sets
+            repLower = newValue.reps.lowerBound
+            repUpper = newValue.reps.upperBound
+            targetRIR = newValue.rir
+        }
+    }
+
+    var plannerScheme: SetScheme? {
+        get {
+            guard let plannerSets, let plannerRepLower, let plannerRepUpper, let plannerRIR, plannerRepLower <= plannerRepUpper else { return nil }
+            return SetScheme(sets: plannerSets, reps: plannerRepLower...plannerRepUpper, rir: plannerRIR)
+        }
+        set {
+            plannerSets = newValue?.sets
+            plannerRepLower = newValue?.reps.lowerBound
+            plannerRepUpper = newValue?.reps.upperBound
+            plannerRIR = newValue?.rir
+        }
+    }
+
     var orderedSets: [SetRecord] { sets.sorted { $0.index < $1.index } }
     var completedSets: [SetRecord] { orderedSets.filter { $0.completedAt != nil } }
     var isComplete: Bool { completedSets.count >= targetSets }
@@ -221,13 +255,13 @@ final class PlannedExercise {
     func target(at index: Int) -> (weightKg: Double, reps: Int) {
         if let planned = record(at: index) { return (planned.weightKg, planned.reps) }
         if let previous = completedSets.last(where: { $0.index < index }) { return (previous.weightKg, previous.reps) }
-        return (prescribedWeightKg ?? max(0, exercise?.startingWeightKg ?? 0), repLower)
+        return (prescribedWeightKg ?? 0, repLower)
     }
 
     /// The ramp to the first working set, so changing that set's weight moves the warm-ups with it.
-    var warmUps: [WarmUpSet] {
-        guard let exercise else { return [] }
-        return WarmUp.sets(for: exercise, workingWeightKg: target(at: 0).weightKg)
+    /// `movement` is this one as the athlete has set it up.
+    func warmUps(for movement: Exercise?) -> [WarmUpSet] {
+        movement.map { WarmUp.sets(for: $0, workingWeightKg: target(at: 0).weightKg) } ?? []
     }
 
     /// What the engine needs to progress this movement next time.

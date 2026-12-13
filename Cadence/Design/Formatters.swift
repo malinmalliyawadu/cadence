@@ -5,11 +5,19 @@ enum Format {
     static func weight(_ kg: Double?) -> String {
         guard let kg else { return "Find it" }
         if kg == 0 { return "Bodyweight" }
-        return kg.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(kg)) kg" : String(format: "%.1f kg", kg)
+        return "\(self.kg(kg)) kg"
     }
 
+    /// A load to the hundredth, for plates as small as 1.25 kg: "40", "42.5", "41.25".
     static func kg(_ kg: Double) -> String {
-        kg.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(kg))" : String(format: "%.1f", kg)
+        let text = String(format: "%.2f", kg)
+        return text.hasSuffix("0") ? decimal(kg) : text
+    }
+
+    /// One decimal, and none when it is whole: "78.4", "7".
+    static func decimal(_ value: Double) -> String {
+        let text = String(format: "%.1f", value)
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 
     /// An estimate to the nearest half kilogram: "104.5" for an e1RM of 104.83.
