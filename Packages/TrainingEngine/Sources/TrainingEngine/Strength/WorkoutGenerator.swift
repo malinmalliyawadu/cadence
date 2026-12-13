@@ -179,7 +179,8 @@ public enum WorkoutGenerator {
             weightKg: progression.weightKg,
             isFocus: isFocus,
             rationale: progression.rationale,
-            plannerScheme: plannerScheme
+            plannerScheme: plannerScheme,
+            isDeload: progression.decision == .deload
         )
     }
 

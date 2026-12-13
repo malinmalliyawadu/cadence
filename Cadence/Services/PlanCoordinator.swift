@@ -125,6 +125,7 @@ final class PlanCoordinator {
                                                   readiness: readiness.loadMultiplier, readinessReason: readiness.cutReason, bodyweightKg: bodyweight)
                 exercise.prescribedWeightKg = result.weightKg
                 exercise.rationale = result.rationale
+                exercise.isDeload = result.decision == .deload
                 exercise.warmUpsDone = 0
             }
             refreshMinutes(session, in: context)
@@ -215,6 +216,7 @@ final class PlanCoordinator {
                                                   readiness: readiness.loadMultiplier, readinessReason: readiness.cutReason, bodyweightKg: bodyweight)
                 exercise.prescribedWeightKg = result.weightKg
                 exercise.rationale = result.rationale
+                exercise.isDeload = result.decision == .deload
             }
             session.recoveryFactor = factor
         }
@@ -636,6 +638,7 @@ final class PlanCoordinator {
         exercise.scheme = result.scheme
         exercise.prescribedWeightKg = result.load.weightKg
         exercise.rationale = result.load.rationale
+        exercise.isDeload = result.load.decision == .deload
         exercise.warmUpsDone = 0
         for set in exercise.sets { context.delete(set) }
         exercise.sets = []
@@ -717,14 +720,12 @@ final class PlanCoordinator {
         refreshMinutes(exercise.session, in: context)
         let history = history(in: context)
         let bodyweight = profile(in: context).bodyweightKg
-        if let full = Progression.load(for: movement, history: history, reps: preset.reps.lowerBound, rir: exercise.targetRIR, bodyweightKg: bodyweight) {
-            // A stalled movement is on a deload week whatever the scheme, so keep it 10% lighter.
-            let deload = Progression.nextLoad(for: movement, history: history, repRange: preset.reps, targetRIR: exercise.targetRIR, bodyweightKg: bodyweight).decision == .deload
-            let weight = deload ? movement.loadable(full * 0.9) : full
-            exercise.prescribedWeightKg = weight
-            exercise.rationale = deload
-                ? "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). Still a deload week, so \(Format.weight(weight)) is 10% under what your estimated max gives for \(preset.reps.lowerBound) reps."
-                : "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). \(Format.weight(weight)) is \(preset.reps.lowerBound) reps at \(exercise.targetRIR) in reserve from your estimated max."
+        if let load = Progression.load(for: movement, history: history, reps: preset.reps.lowerBound, rir: exercise.targetRIR, bodyweightKg: bodyweight) {
+            exercise.prescribedWeightKg = load.weightKg
+            exercise.isDeload = load.isDeload
+            exercise.rationale = load.isDeload
+                ? "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). Still a deload week, so \(Format.weight(load.weightKg)) is 10% under where you stalled."
+                : "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). \(Format.weight(load.weightKg)) is \(preset.reps.lowerBound) reps at \(exercise.targetRIR) in reserve from your estimated max."
         } else {
             exercise.rationale = "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). No history on this movement yet, so work up to a weight where \(preset.reps.lowerBound) reps leaves \(exercise.targetRIR) in reserve."
         }

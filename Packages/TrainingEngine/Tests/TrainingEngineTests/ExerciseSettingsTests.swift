@@ -207,4 +207,49 @@ struct ExerciseSettingsTests {
         #expect(ExerciseSettings(startingWeightKg: 20).changesLoad(from: .standard))
         #expect(ExerciseSettings(scheme: SetScheme(sets: 3, reps: 8...12, rir: 2)).changesLoad(from: .standard))
     }
+
+    /// Three flat weeks at 100 kg for 8 with 2 in reserve: an estimated max of 133.3 kg that has stalled.
+    var stall: [ExerciseHistoryEntry] {
+        (2...4).map { weeks in
+            var week = entry(press.id, weight: 100, reps: 8, rir: 2)
+            week.date = .now.addingTimeInterval(-Double(weeks) * 7 * 86_400)
+            return week
+        }
+    }
+
+    @Test("A deload, and the session back from it, land on the movement's own steps")
+    func deloadSteps() {
+        let stack = press.configured(with: ExerciseSettings(incrementKg: 5, minimumWeightKg: 7))
+        let deload = Progression.nextLoad(for: stack, history: stall, repRange: 6...8, targetRIR: 2)
+        #expect(deload.decision == .deload)
+        // 94.7 kg is 10% off, and the stack goes 7, 12 ... 92, 97.
+        #expect(deload.weightKg == 92)
+        #expect(Progression.load(for: stack, history: stall, reps: 4, rir: 2) == SchemeLoad(weightKg: 97, isDeload: true))
+
+        var light = entry(press.id, weight: 92, reps: 6, rir: 4)
+        light.isDeload = true
+        let back = Progression.nextLoad(for: stack, history: stall + [light], repRange: 6...8, targetRIR: 2)
+        #expect(back.decision == .resume)
+        #expect(back.weightKg == 102)
+    }
+
+    @Test("A new rep range straight after a deload works from before it, not from the light session")
+    func newRepRangeAfterDeload() {
+        let scheme = SetScheme(sets: 3, reps: 15...20, rir: 2)
+        var light = entry(press.id, weight: 90, reps: 6, rir: 2)
+        light.isDeload = true
+        let result = Progression.nextLoad(for: press.configured(with: ExerciseSettings(incrementKg: 1, scheme: scheme)), history: stall + [light], repRange: scheme.reps, targetRIR: scheme.rir)
+        // 133.3 over 1 + 17/30. From the deload's own 114 it would be 72.
+        #expect(result.weightKg == 85)
+    }
+
+    @Test("A stalled movement with its own sets and reps is still planned, and remembered, as a deload")
+    func deloadWithOwnScheme() throws {
+        let scheme = SetScheme(sets: 5, reps: 10...12, rir: 1)
+        let session = WorkoutGenerator.generate(StrengthSessionRequest(half: .upper, focus: .chest, history: stall, alwaysIncluded: [press.id], settings: [press.id: ExerciseSettings(scheme: scheme)]))
+        let planned = try #require(session.prescriptions.first { $0.exercise.id == press.id })
+        #expect(planned.isDeload)
+        #expect(planned.repRange == scheme.reps)
+        #expect(planned.plannerScheme != scheme)
+    }
 }

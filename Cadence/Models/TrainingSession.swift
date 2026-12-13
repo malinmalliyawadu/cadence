@@ -215,6 +215,9 @@ final class PlannedExercise {
     var plannerRepLower: Int?
     var plannerRepUpper: Int?
     var plannerRIR: Int?
+    /// Prescribed as a deload, so progression neither works from this session nor counts it toward
+    /// the next stall. Kept in step with every re-prescription.
+    var isDeload: Bool = false
 
     init(prescription: ExercisePrescription, order: Int) {
         exerciseID = prescription.exercise.id
@@ -226,6 +229,7 @@ final class PlannedExercise {
         prescribedWeightKg = prescription.weightKg
         isFocus = prescription.isFocus
         rationale = prescription.rationale
+        isDeload = prescription.isDeload
         sets = []
         plannerScheme = prescription.plannerScheme
     }
@@ -308,7 +312,7 @@ final class PlannedExercise {
             .sorted { $0.index < $1.index }
             .map(\.set)
         guard !performed.isEmpty, let date = session?.completedAt ?? session?.date else { return nil }
-        return ExerciseHistoryEntry(exerciseID: exerciseID, date: date, targetReps: repRange, targetRIR: targetRIR, sets: performed)
+        return ExerciseHistoryEntry(exerciseID: exerciseID, date: date, targetReps: repRange, targetRIR: targetRIR, sets: performed, isDeload: isDeload)
     }
 }
 

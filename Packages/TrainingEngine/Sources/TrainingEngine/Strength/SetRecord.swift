@@ -28,13 +28,17 @@ public struct ExerciseHistoryEntry: Codable, Sendable, Hashable {
     public var targetReps: ClosedRange<Int>
     public var targetRIR: Int
     public var sets: [PerformedSet]
+    /// Prescribed as a deload: light on purpose, so progression neither works from it nor counts it
+    /// toward a stall.
+    public var isDeload: Bool
 
-    public init(exerciseID: String, date: Date, targetReps: ClosedRange<Int>, targetRIR: Int, sets: [PerformedSet]) {
+    public init(exerciseID: String, date: Date, targetReps: ClosedRange<Int>, targetRIR: Int, sets: [PerformedSet], isDeload: Bool = false) {
         self.exerciseID = exerciseID
         self.date = date
         self.targetReps = targetReps
         self.targetRIR = targetRIR
         self.sets = sets
+        self.isDeload = isDeload
     }
 
     public var workingSets: [PerformedSet] { sets.filter { $0.reps > 0 } }
