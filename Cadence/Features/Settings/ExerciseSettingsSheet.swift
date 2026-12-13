@@ -110,7 +110,9 @@ private struct ExerciseSettingsForm: View {
     @Environment(\.modelContext) private var context
     @Environment(PlanCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
-    @FocusState private var isTyping: Bool
+    @FocusState private var field: Field?
+
+    private enum Field { case note, step, lightest, starting }
 
     init(draft: ExerciseSettingsDraft, lastWeightKg: Double?) {
         _draft = State(initialValue: draft)
@@ -124,99 +126,107 @@ private struct ExerciseSettingsForm: View {
     private var half: String { exercise.half.displayName.lowercased() }
 
     var body: some View {
-        Form {
-            Group {
-                Section {
-                    HStack(spacing: 12) {
-                        MovementThumbnail(exercise: exercise, size: 52)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(exercise.name).font(.rowTitle).foregroundStyle(Palette.ink)
-                            Text("\(exercise.primary.displayName) \(exercise.role.rawValue), \(exercise.equipment.rawValue)")
-                                .font(.body2).foregroundStyle(Palette.inkSecondary)
+        ScrollViewReader { proxy in
+            Form {
+                Group {
+                    Section {
+                        HStack(spacing: 12) {
+                            MovementThumbnail(exercise: exercise, size: 52)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(exercise.name).font(.rowTitle).foregroundStyle(Palette.ink)
+                                Text("\(exercise.primary.displayName) \(exercise.role.rawValue), \(exercise.equipment.rawValue)")
+                                    .font(.body2).foregroundStyle(Palette.inkSecondary)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        Picker("Suggest it", selection: $draft.placement) {
+                            Text("Every \(half) session").tag(Placement.everySession)
+                            Text("More often").tag(Placement.suggested(.more))
+                            Text("Normally").tag(Placement.suggested(.normal))
+                            Text("Less often").tag(Placement.suggested(.less))
+                            Text("Never").tag(Placement.suggested(.never))
+                        }
+                    } footer: {
+                        Text(placementNote).formFooter()
+                    }
+
+                    // Near the top, where the keyboard does not cover it.
+                    Section {
+                        TextField("Seat 4, narrow grip", text: $draft.notes, axis: .vertical)
+                            .lineLimit(1...5)
+                            .focused($field, equals: .note)
+                            .id(Field.note)
+                            .accessibilityLabel("Note")
+                    } header: {
+                        Text("Note").formHeader()
+                    } footer: {
+                        Text("Shown with the movement in every session.").formFooter()
+                    }
+
+                    Section {
+                        weightField("Weight step", .step, text: $draft.step, standard: exercise.equipment.incrementKg)
+                        weightField("Lightest weight", .lightest, text: $draft.lightest, standard: 0)
+                        if lastWeightKg == nil {
+                            weightField("Starting weight", .starting, text: $draft.starting, standard: exercise.defaultStartingWeightKg)
+                        }
+                    } header: {
+                        Text("Weight").formHeader()
+                    } footer: {
+                        if let problem = draft.problem {
+                            Text(problem).foregroundStyle(Palette.amber).formFooter()
+                        } else {
+                            Text(weightNote).formFooter()
                         }
                     }
-                    .accessibilityElement(children: .combine)
-                    Picker("Suggest it", selection: $draft.placement) {
-                        Text("Every \(half) session").tag(Placement.everySession)
-                        Text("More often").tag(Placement.suggested(.more))
-                        Text("Normally").tag(Placement.suggested(.normal))
-                        Text("Less often").tag(Placement.suggested(.less))
-                        Text("Never").tag(Placement.suggested(.never))
-                    }
-                } footer: {
-                    Text(placementNote).formFooter()
-                }
 
-                // Near the top, where the keyboard does not cover it.
-                Section {
-                    TextField("Seat 4, narrow grip", text: $draft.notes, axis: .vertical)
-                        .lineLimit(1...5)
-                        .focused($isTyping)
-                        .accessibilityLabel("Note")
-                } header: {
-                    Text("Note").formHeader()
-                } footer: {
-                    Text("Shown with the movement in every session.").formFooter()
-                }
-
-                Section {
-                    weightField("Weight step", text: $draft.step, standard: exercise.equipment.incrementKg)
-                    weightField("Lightest weight", text: $draft.lightest, standard: 0)
-                    if lastWeightKg == nil {
-                        weightField("Starting weight", text: $draft.starting, standard: exercise.defaultStartingWeightKg)
-                    }
-                } header: {
-                    Text("Weight").formHeader()
-                } footer: {
-                    if let problem = draft.problem {
-                        Text(problem).foregroundStyle(Palette.amber).formFooter()
-                    } else {
-                        Text(weightNote).formFooter()
-                    }
-                }
-
-                Section {
-                    Toggle("Use my own", isOn: $draft.usesOwnScheme.animation(Motion.reveal))
-                    if draft.usesOwnScheme {
-                        Stepper(value: $draft.sets, in: 1...10) { LabeledContent("Sets", value: "\(draft.sets)") }
-                        Stepper(value: $draft.repLower, in: 1...30) { LabeledContent("Reps from", value: "\(draft.repLower)") }
-                        Stepper(value: $draft.repUpper, in: draft.repLower...40) { LabeledContent("Reps to", value: "\(draft.repUpper)") }
-                        Stepper(value: $draft.rir, in: 0...4) { LabeledContent("Reps in reserve", value: "\(draft.rir)") }
-                    }
-                } header: {
-                    Text("Sets and reps").formHeader()
-                } footer: {
-                    Text(schemeNote).formFooter()
-                }
-
-                Section {
-                    Picker("Rest between sets", selection: $draft.restSeconds) {
-                        Text("Automatic").tag(Double?.none)
-                        ForEach(Self.rests, id: \.self) { Text(Format.countdown($0)).tag(Double?.some($0)) }
-                    }
-                    Picker("Warm-up sets", selection: $draft.warmUp) {
-                        Text("Automatic").tag(WarmUpRule.automatic)
-                        Text("Always").tag(WarmUpRule.always)
-                        Text("Never").tag(WarmUpRule.never)
-                    }
-                } header: {
-                    Text("Rest and warm-up").formHeader()
-                } footer: {
-                    Text(restNote).formFooter()
-                }
-
-                if !draft.isStandard {
                     Section {
-                        Button("Reset to defaults", role: .destructive) {
-                            isTyping = false
-                            withAnimation(Motion.reveal) {
-                                draft = ExerciseSettingsDraft(exercise: exercise, settings: .standard, notes: "", inEverySession: false)
+                        Toggle("Use my own", isOn: $draft.usesOwnScheme.animation(Motion.reveal))
+                        if draft.usesOwnScheme {
+                            Stepper(value: $draft.sets, in: 1...10) { LabeledContent("Sets", value: "\(draft.sets)") }
+                            Stepper(value: $draft.repLower, in: 1...30) { LabeledContent("Reps from", value: "\(draft.repLower)") }
+                            Stepper(value: $draft.repUpper, in: draft.repLower...40) { LabeledContent("Reps to", value: "\(draft.repUpper)") }
+                            Stepper(value: $draft.rir, in: 0...4) { LabeledContent("Reps in reserve", value: "\(draft.rir)") }
+                        }
+                    } header: {
+                        Text("Sets and reps").formHeader()
+                    } footer: {
+                        Text(schemeNote).formFooter()
+                    }
+
+                    Section {
+                        Picker("Rest between sets", selection: $draft.restSeconds) {
+                            Text("Automatic").tag(Double?.none)
+                            ForEach(Self.rests, id: \.self) { Text(Format.countdown($0)).tag(Double?.some($0)) }
+                        }
+                        Picker("Warm-up sets", selection: $draft.warmUp) {
+                            Text("Automatic").tag(WarmUpRule.automatic)
+                            Text("Always").tag(WarmUpRule.always)
+                            Text("Never").tag(WarmUpRule.never)
+                        }
+                    } header: {
+                        Text("Rest and warm-up").formHeader()
+                    } footer: {
+                        Text(restNote).formFooter()
+                    }
+
+                    if !draft.isStandard {
+                        Section {
+                            Button("Reset to defaults", role: .destructive) {
+                                field = nil
+                                withAnimation(Motion.reveal) {
+                                    draft = ExerciseSettingsDraft(exercise: exercise, settings: .standard, notes: "", inEverySession: false)
+                                }
                             }
                         }
                     }
                 }
+                .listRowBackground(Palette.surface)
             }
-            .listRowBackground(Palette.surface)
+            // Clear of the keyboard and its Done button, with what the footer says about the number in
+            // view. The form's own scroll leaves the field under Done, and overrides one made before
+            // the keyboard is up.
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in reveal(field, in: proxy) }
+            .onChange(of: field) { _, field in reveal(field, in: proxy) }
         }
         .font(.cadence(size: 16))
         .scrollContentBackground(.hidden)
@@ -231,13 +241,18 @@ private struct ExerciseSettingsForm: View {
             ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).disabled(draft.problem != nil) }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
-                Button("Done") { isTyping = false }.fontWeight(.semibold)
+                Button("Done") { field = nil }.fontWeight(.semibold)
             }
         }
     }
 
+    private func reveal(_ field: Field?, in proxy: ScrollViewProxy) {
+        guard let field else { return }
+        withAnimation(Motion.settle) { proxy.scrollTo(field, anchor: UnitPoint(x: 0.5, y: 0.2)) }
+    }
+
     /// A weight typed in kilograms, with the default showing until one is.
-    private func weightField(_ title: String, text: Binding<String>, standard: Double) -> some View {
+    private func weightField(_ title: String, _ id: Field, text: Binding<String>, standard: Double) -> some View {
         LabeledContent(title) {
             HStack(spacing: 4) {
                 TextField(Format.kg(standard), text: text)
@@ -245,15 +260,16 @@ private struct ExerciseSettingsForm: View {
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
                     .foregroundStyle(Palette.ink)
-                    .focused($isTyping)
+                    .focused($field, equals: id)
                     .accessibilityLabel("\(title) in kilograms")
                 Text("kg")
             }
         }
+        .id(id)
     }
 
     private func save() {
-        isTyping = false
+        field = nil
         if draft != original {
             coordinator.configure(exercise, settings: draft.settings, notes: draft.notes, inEverySession: draft.placement == .everySession, in: context)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
