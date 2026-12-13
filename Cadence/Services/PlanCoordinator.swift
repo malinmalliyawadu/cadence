@@ -40,6 +40,98 @@ final class PlanCoordinator {
         return profile
     }
 
+    // MARK: Movement settings
+
+    /// What the athlete has changed about each movement, by exercise ID.
+    func exerciseSettings(in context: ModelContext) -> [String: ExerciseSettings] {
+        let preferences = (try? context.fetch(FetchDescriptor<ExercisePreference>())) ?? []
+        return Dictionary(preferences.map { ($0.exerciseID, $0.settings) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func preference(for id: String, in context: ModelContext) -> ExercisePreference? {
+        try? context.fetch(FetchDescriptor<ExercisePreference>(predicate: #Predicate { $0.exerciseID == id })).first
+    }
+
+    /// The movement in a slot as the athlete has set it up.
+    func movement(for exercise: PlannedExercise, in context: ModelContext) -> Exercise? {
+        exercise.exercise.map { $0.configured(with: preference(for: $0.id, in: context)?.settings) }
+    }
+
+    /// The weight of the last set logged on a movement. Nil until there is one, and until then its
+    /// starting weight is what its first session goes by.
+    func lastLoggedWeight(_ exercise: Exercise, in context: ModelContext) -> Double? {
+        let id = exercise.id
+        var descriptor = FetchDescriptor<SetRecord>(predicate: #Predicate { $0.completedAt != nil && $0.exercise?.exerciseID == id },
+                                                    sortBy: [SortDescriptor(\.completedAt, order: .reverse)])
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor))?.first?.weightKg
+    }
+
+    /// Saves what the athlete changed about a movement, and brings it into line wherever it is
+    /// still to come: new sets and reps, a load on its new steps, or, when it is never to be suggested,
+    /// the closest match in its place. A movement with sets logged or planned by hand is left alone.
+    func configure(_ exercise: Exercise, settings: ExerciseSettings, notes: String, inEverySession: Bool, in context: ModelContext) {
+        let existing = preference(for: exercise.id, in: context)
+        let previous = existing?.settings ?? .standard
+        let preference = existing ?? {
+            let new = ExercisePreference(exerciseID: exercise.id)
+            context.insert(new)
+            return new
+        }()
+        preference.settings = settings
+        preference.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if preference.isEmpty { context.delete(preference) }
+
+        var included = profile(in: context).alwaysIncluded(for: exercise.half)
+        if included.contains(exercise.id) != inEverySession {
+            if inEverySession { included.append(exercise.id) } else { included.removeAll { $0 == exercise.id } }
+            setAlwaysIncluded(included, for: exercise.half, in: context)
+        }
+        if settings != previous { apply(settings, replacing: previous, to: exercise.configured(with: settings), in: context) }
+        try? context.save()
+    }
+
+    private func apply(_ settings: ExerciseSettings, replacing previous: ExerciseSettings, to movement: Exercise, in context: ModelContext) {
+        let today = calendar.startOfDay(for: .now)
+        let strength = Modality.strength.rawValue
+        let planned = SessionStatus.planned.rawValue
+        let descriptor = FetchDescriptor<TrainingSession>(predicate: #Predicate {
+            $0.modalityRaw == strength && $0.statusRaw == planned && $0.date >= today
+        })
+        let upcoming = ((try? context.fetch(descriptor)) ?? []).compactMap { session in
+            session.exercises.first { $0.exerciseID == movement.id && $0.sets.isEmpty }.map { (session: session, exercise: $0) }
+        }
+        guard !upcoming.isEmpty else { return }
+        let history = history(in: context)
+        let entries = loadEntries(in: context)
+        let bodyweight = profile(in: context).bodyweightKg
+        for (session, exercise) in upcoming {
+            if settings.suggestion == .never, previous.suggestion != .never,
+               let replacement = swapOptions(for: exercise, in: context).first(where: { $0.exercise.settings.suggestion != .never }) {
+                // The slot goes back to the planner's sets and reps before the replacement takes it.
+                if previous.scheme != nil, let plannerScheme = exercise.plannerScheme { exercise.scheme = plannerScheme }
+                swap(exercise, to: replacement.exercise, in: context)
+            } else if settings.changesLoad(from: previous) {
+                let readiness = readiness(on: session.date, entries: entries)
+                if settings.scheme != previous.scheme {
+                    if let own = settings.scheme {
+                        if exercise.plannerScheme == nil { exercise.plannerScheme = exercise.scheme }
+                        exercise.scheme = own.reduced(by: readiness.setReduction, for: movement.role)
+                    } else if let plannerScheme = exercise.plannerScheme {
+                        exercise.scheme = plannerScheme
+                    }
+                }
+                let result = Progression.nextLoad(for: movement, history: history, repRange: exercise.repRange, targetRIR: exercise.targetRIR,
+                                                  readiness: readiness.loadMultiplier, readinessReason: readiness.cutReason, bodyweightKg: bodyweight)
+                exercise.prescribedWeightKg = result.weightKg
+                exercise.rationale = result.rationale
+                exercise.isDeload = result.decision == .deload
+                exercise.warmUpsDone = 0
+            }
+            refreshMinutes(session, in: context)
+        }
+    }
+
     // MARK: Dates
 
     func weekStart(containing date: Date) -> Date {
@@ -113,16 +205,18 @@ final class PlanCoordinator {
         let entries = loadEntries(in: context)
         let history = history(in: context)
         let bodyweight = profile(in: context).bodyweightKg
+        let settings = exerciseSettings(in: context)
         for session in sessions {
             let readiness = readiness(on: session.date, entries: entries)
             let factor = readiness.recovery?.loadMultiplier ?? 1
             guard session.recoveryFactor != factor else { continue }
             for exercise in session.exercises where exercise.sets.isEmpty {
-                guard let movement = exercise.exercise else { continue }
+                guard let movement = exercise.exercise?.configured(with: settings[exercise.exerciseID]) else { continue }
                 let result = Progression.nextLoad(for: movement, history: history, repRange: exercise.repRange, targetRIR: exercise.targetRIR,
                                                   readiness: readiness.loadMultiplier, readinessReason: readiness.cutReason, bodyweightKg: bodyweight)
                 exercise.prescribedWeightKg = result.weightKg
                 exercise.rationale = result.rationale
+                exercise.isDeload = result.decision == .deload
             }
             session.recoveryFactor = factor
         }
@@ -210,6 +304,7 @@ final class PlanCoordinator {
         var lowerFocus = profile.nextLowerFocus
         var recentUpper = Set(lastCompletedStrength(half: .upper, in: context)?.exercises.map(\.exerciseID) ?? [])
         var recentLower = Set(lastCompletedStrength(half: .lower, in: context)?.exercises.map(\.exerciseID) ?? [])
+        let settings = exerciseSettings(in: context)
         var generated: [GeneratedStrengthSession] = []
         for index in 0..<prefs.strengthSessions {
             let focus = half == .upper ? upperFocus : lowerFocus
@@ -223,7 +318,8 @@ final class PlanCoordinator {
                 setReduction: readiness.setReduction,
                 variationSeed: Int(start.timeIntervalSince1970 / 86_400) + index,
                 bodyweightKg: profile.bodyweightKg,
-                alwaysIncluded: profile.alwaysIncluded(for: half)
+                alwaysIncluded: profile.alwaysIncluded(for: half),
+                settings: settings
             ))
             generated.append(session)
             let ids = Set(session.prescriptions.map(\.exercise.id))
@@ -384,7 +480,8 @@ final class PlanCoordinator {
             setReduction: readiness.setReduction,
             variationSeed: Int(session.date.timeIntervalSince1970 / 86_400),
             bodyweightKg: profile.bodyweightKg,
-            alwaysIncluded: profile.alwaysIncluded(for: half)
+            alwaysIncluded: profile.alwaysIncluded(for: half),
+            settings: exerciseSettings(in: context)
         ))
         for exercise in session.exercises { context.delete(exercise) }
         session.exercises = generated.prescriptions.enumerated().map { PlannedExercise(prescription: $1, order: $0) }
@@ -396,11 +493,20 @@ final class PlanCoordinator {
 
     /// Sets the movements added to every session of a half, and brings upcoming sessions that
     /// have nothing logged into line: new ones are added where missing, dropped ones are removed.
+    /// Adding one that was never to be suggested takes that back.
     func setAlwaysIncluded(_ ids: [String], for half: BodyHalf, in context: ModelContext) {
         let profile = profile(in: context)
         let previous = profile.alwaysIncluded(for: half)
         if half == .upper { profile.alwaysIncludedUpper = ids } else { profile.alwaysIncludedLower = ids }
-        let added = ids.filter { !previous.contains($0) }.compactMap(ExerciseLibrary.exercise(id:))
+        for id in ids {
+            guard let preference = preference(for: id, in: context), preference.settings.suggestion == .never else { continue }
+            preference.settings.suggestion = .normal
+            if preference.isEmpty { context.delete(preference) }
+        }
+        let settings = exerciseSettings(in: context)
+        let added = ids.filter { !previous.contains($0) }.compactMap { id in
+            ExerciseLibrary.exercise(id: id)?.configured(with: settings[id])
+        }
         let removed = Set(previous).subtracting(ids)
 
         let today = calendar.startOfDay(for: .now)
@@ -437,7 +543,7 @@ final class PlanCoordinator {
                 ordered.insert(new, at: index)
             }
             for (order, exercise) in ordered.enumerated() { exercise.order = order }
-            refreshMinutes(session)
+            refreshMinutes(session, in: context)
         }
         try? context.save()
     }
@@ -495,15 +601,25 @@ final class PlanCoordinator {
             focus: session.focus,
             excluding: Set(session.exercises.map(\.exerciseID)),
             equipment: profile(in: context).equipment,
-            familiarity: familiarity
+            familiarity: familiarity,
+            settings: exerciseSettings(in: context)
         )
     }
 
-    /// What the replacement would be prescribed at in this slot, from its own history and the
-    /// session's readiness.
-    func prescription(for replacement: Exercise, in exercise: PlannedExercise, history: [ExerciseHistoryEntry], readiness: Readiness?, bodyweightKg: Double) -> ProgressionResult {
-        Progression.nextLoad(for: replacement, history: history, repRange: exercise.repRange, targetRIR: exercise.targetRIR,
-                             readiness: readiness?.loadMultiplier ?? 1, readinessReason: readiness?.cutReason, bodyweightKg: bodyweightKg)
+    /// The sets and reps a replacement finds in this slot: the planner's when the movement there now
+    /// has its own, since those are that movement's, else whatever the slot is set to today.
+    func slotScheme(of exercise: PlannedExercise, in context: ModelContext) -> SetScheme {
+        let hasOwn = movement(for: exercise, in: context)?.settings.scheme != nil
+        return hasOwn ? exercise.plannerScheme ?? exercise.scheme : exercise.scheme
+    }
+
+    /// What the replacement would be prescribed at in a slot, from its own sets and reps if it has
+    /// them, its own history and the session's readiness.
+    func prescription(for replacement: Exercise, slot: SetScheme, history: [ExerciseHistoryEntry], readiness: Readiness?, bodyweightKg: Double) -> (scheme: SetScheme, load: ProgressionResult) {
+        let scheme = replacement.settings.scheme?.reduced(by: readiness?.setReduction ?? 0, for: replacement.role) ?? slot
+        let load = Progression.nextLoad(for: replacement, history: history, repRange: scheme.reps, targetRIR: scheme.rir,
+                                        readiness: readiness?.loadMultiplier ?? 1, readinessReason: readiness?.cutReason, bodyweightKg: bodyweightKg)
+        return (scheme, load)
     }
 
     /// Readiness for the session a movement belongs to.
@@ -511,15 +627,22 @@ final class PlanCoordinator {
         exercise.session.map { readiness(on: $0.date, entries: loadEntries(in: context)) }
     }
 
-    /// Puts `replacement` in this slot, keeping the scheme and prescribing its load from its own history.
+    /// Puts `replacement` in this slot, keeping the scheme unless it has its own, and prescribing its
+    /// load from its own history.
     func swap(_ exercise: PlannedExercise, to replacement: Exercise, in context: ModelContext) {
-        let result = prescription(for: replacement, in: exercise, history: history(in: context), readiness: readiness(for: exercise, in: context), bodyweightKg: profile(in: context).bodyweightKg)
+        let replacement = replacement.configured(with: preference(for: replacement.id, in: context)?.settings)
+        let slot = slotScheme(of: exercise, in: context)
+        let result = prescription(for: replacement, slot: slot, history: history(in: context), readiness: readiness(for: exercise, in: context), bodyweightKg: profile(in: context).bodyweightKg)
+        if exercise.plannerScheme == nil { exercise.plannerScheme = slot }
         exercise.exerciseID = replacement.id
-        exercise.prescribedWeightKg = result.weightKg
-        exercise.rationale = result.rationale
+        exercise.scheme = result.scheme
+        exercise.prescribedWeightKg = result.load.weightKg
+        exercise.rationale = result.load.rationale
+        exercise.isDeload = result.load.decision == .deload
         exercise.warmUpsDone = 0
         for set in exercise.sets { context.delete(set) }
         exercise.sets = []
+        refreshMinutes(exercise.session, in: context)
         try? context.save()
     }
 
@@ -527,7 +650,7 @@ final class PlanCoordinator {
 
     /// Ticks warm-ups off up to `count`, or back to it when undoing one.
     func setWarmUpsDone(_ count: Int, for exercise: PlannedExercise, in context: ModelContext) {
-        exercise.warmUpsDone = min(max(0, count), exercise.warmUps.count)
+        exercise.warmUpsDone = min(max(0, count), exercise.warmUps(for: movement(for: exercise, in: context)).count)
         try? context.save()
     }
 
@@ -571,7 +694,7 @@ final class PlanCoordinator {
         guard exercise.targetSets < 10 else { return }
         let last = exercise.target(at: exercise.targetSets - 1)
         exercise.targetSets += 1
-        refreshMinutes(exercise.session)
+        refreshMinutes(exercise.session, in: context)
         planSet(exercise, at: exercise.targetSets - 1, weightKg: last.weightKg, reps: last.reps, in: context)
     }
 
@@ -581,30 +704,28 @@ final class PlanCoordinator {
         guard last > 0, exercise.record(at: last)?.completedAt == nil else { return }
         if let planned = exercise.record(at: last) { context.delete(planned) }
         exercise.targetSets = last
-        refreshMinutes(exercise.session)
+        refreshMinutes(exercise.session, in: context)
         try? context.save()
     }
 
     /// Switches a movement to a different scheme for this session and works the weight out from
     /// the athlete's estimated max at the new rep range. Only before anything is logged.
     func apply(_ preset: SchemePreset, to exercise: PlannedExercise, in context: ModelContext) {
-        guard exercise.completedSets.isEmpty, let movement = exercise.exercise else { return }
+        guard exercise.completedSets.isEmpty, let movement = movement(for: exercise, in: context) else { return }
         exercise.targetSets = preset.sets
         exercise.repLower = preset.reps.lowerBound
         exercise.repUpper = preset.reps.upperBound
         for set in exercise.sets { context.delete(set) }
         exercise.sets = []
-        refreshMinutes(exercise.session)
+        refreshMinutes(exercise.session, in: context)
         let history = history(in: context)
         let bodyweight = profile(in: context).bodyweightKg
-        if let full = Progression.load(for: movement, history: history, reps: preset.reps.lowerBound, rir: exercise.targetRIR, bodyweightKg: bodyweight) {
-            // A stalled movement is on a deload week whatever the scheme, so keep it 10% lighter.
-            let deload = Progression.nextLoad(for: movement, history: history, repRange: preset.reps, targetRIR: exercise.targetRIR, bodyweightKg: bodyweight).decision == .deload
-            let weight = deload ? roundToIncrement(full * 0.9, increment: movement.equipment.incrementKg) : full
-            exercise.prescribedWeightKg = weight
-            exercise.rationale = deload
-                ? "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). Still a deload week, so \(Format.weight(weight)) is 10% under what your estimated max gives for \(preset.reps.lowerBound) reps."
-                : "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). \(Format.weight(weight)) is \(preset.reps.lowerBound) reps at \(exercise.targetRIR) in reserve from your estimated max."
+        if let load = Progression.load(for: movement, history: history, reps: preset.reps.lowerBound, rir: exercise.targetRIR, bodyweightKg: bodyweight) {
+            exercise.prescribedWeightKg = load.weightKg
+            exercise.isDeload = load.isDeload
+            exercise.rationale = load.isDeload
+                ? "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). Still a deload week, so \(Format.weight(load.weightKg)) is 10% under where you stalled."
+                : "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). \(Format.weight(load.weightKg)) is \(preset.reps.lowerBound) reps at \(exercise.targetRIR) in reserve from your estimated max."
         } else {
             exercise.rationale = "\(preset.name) today: \(preset.sets) × \(preset.reps.lowerBound) to \(preset.reps.upperBound). No history on this movement yet, so work up to a weight where \(preset.reps.lowerBound) reps leaves \(exercise.targetRIR) in reserve."
         }
@@ -613,11 +734,12 @@ final class PlanCoordinator {
 
     /// Re-estimates a strength session's length after its sets or reps change, on the same model
     /// the generator uses, so the duration and the planned load stay honest.
-    private func refreshMinutes(_ session: TrainingSession?) {
+    private func refreshMinutes(_ session: TrainingSession?, in context: ModelContext) {
         guard let session, session.modality == .strength else { return }
+        let settings = exerciseSettings(in: context)
         let work = session.exercises.compactMap { planned in
             planned.exercise.map {
-                ExercisePrescription(exercise: $0, sets: planned.targetSets, repRange: planned.repRange, targetRIR: planned.targetRIR,
+                ExercisePrescription(exercise: $0.configured(with: settings[$0.id]), sets: planned.targetSets, repRange: planned.repRange, targetRIR: planned.targetRIR,
                                      weightKg: planned.prescribedWeightKg, isFocus: planned.isFocus, rationale: planned.rationale).estimatedMinutes
             }
         }

@@ -13,6 +13,7 @@ struct StrengthSessionView: View {
     @Environment(LiveWorkoutService.self) private var live
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Query private var preferences: [ExercisePreference]
     /// Expanded exercise by position. Positions survive a regenerate; SwiftData IDs do not.
     @State private var expanded: Int?
     @State private var showFinish = false
@@ -39,6 +40,8 @@ struct StrengthSessionView: View {
                                 ForEach(session.orderedExercises) { exercise in
                                     ExerciseCard(
                                         exercise: exercise,
+                                        movement: exercise.exercise.map(preferences.configured),
+                                        notes: exercise.exercise.flatMap(preferences.preference)?.notes ?? "",
                                         isExpanded: expanded == exercise.order,
                                         isEditable: session.status != .completed,
                                         focus: $focus,
@@ -201,7 +204,7 @@ struct StrengthSessionView: View {
     }
 
     private var loggedSummary: String {
-        let effort = "Effort \(Format.kg(session.rpe ?? 0)), \(Format.load(session.load)) load units."
+        let effort = "Effort \(Format.decimal(session.rpe ?? 0)), \(Format.load(session.load)) load units."
         if session.importKey != nil {
             return "Imported from your previous log, \(Format.load(session.load)) load units. Reps in reserve were assumed to be 2."
         }
@@ -231,7 +234,8 @@ struct StrengthSessionView: View {
             rest.stop(for: session)
             return
         }
-        let seconds = RestInterval.seconds(for: next.exercise?.role ?? .accessory, repRange: next.repRange)
+        let seconds = next.exercise.map { RestInterval.seconds(for: preferences.configured($0), repRange: next.repRange) }
+            ?? RestInterval.seconds(for: .accessory, repRange: next.repRange)
         rest.start(seconds: seconds, before: next, set: index, in: session)
     }
 
@@ -265,6 +269,10 @@ struct StrengthSessionView: View {
 /// whole movement can switch scheme for a fresh session.
 struct ExerciseCard: View {
     @Bindable var exercise: PlannedExercise
+    /// The movement as the athlete has set it up: its weight steps and warm-up.
+    let movement: Exercise?
+    /// The athlete's own note on setting it up.
+    let notes: String
     let isExpanded: Bool
     let isEditable: Bool
     var focus: FocusState<StepperField?>.Binding
@@ -281,17 +289,18 @@ struct ExerciseCard: View {
     @State private var showSwap = false
     @State private var showMovement = false
     @State private var showHistory = false
+    @State private var showSettings = false
 
     private var selected: Int? { editing ?? exercise.nextSetIndex }
     private var selectedIsNext: Bool { selected != nil && selected == exercise.nextSetIndex }
     /// RIR is asked once, on the last set: the closest to failure and the one the target refers to.
     private var asksRIR: Bool { selectedIsNext && selected == exercise.targetSets - 1 }
-    private var increment: Double { exercise.exercise?.equipment.incrementKg ?? 2.5 }
+    private var increment: Double { movement?.incrementKg ?? 2.5 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
-                if let movement = exercise.exercise {
+                if let movement {
                     Button { showMovement = true } label: { MovementThumbnail(exercise: movement, size: 56) }
                         .buttonStyle(.control)
                         .accessibilityLabel("How \(exercise.name) moves")
@@ -304,6 +313,7 @@ struct ExerciseCard: View {
             if isExpanded {
                 VStack(alignment: .leading, spacing: 14) {
                     rationale
+                    if !notes.isEmpty { noteLine }
                     if showsWarmUps { warmUpList }
                     setsHeader
                     setList
@@ -322,11 +332,14 @@ struct ExerciseCard: View {
         .onChange(of: selected) { prime() }
         .onChange(of: exercise.prescribedWeightKg) { prime() }
         .sheet(isPresented: $showSwap) { SwapMovementSheet(exercise: exercise) }
+        .sheet(isPresented: $showSettings) {
+            if let movement { ExerciseSettingsSheet(exercise: movement) }
+        }
         .sheet(isPresented: $showMovement) {
-            if let movement = exercise.exercise { ExerciseDetailSheet(exercise: movement) }
+            if let movement { ExerciseDetailSheet(exercise: movement) }
         }
         .sheet(isPresented: $showHistory) {
-            if let movement = exercise.exercise { ExerciseDetailSheet(exercise: movement, historyFirst: true) }
+            if let movement { ExerciseDetailSheet(exercise: movement, historyFirst: true) }
         }
     }
 
@@ -364,11 +377,23 @@ struct ExerciseCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var noteLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "note.text").font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.inkTertiary)
+                .accessibilityHidden(true)
+            Text(notes).font(.body2).foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Your note: \(notes)")
+    }
+
     /// Warm-ups lead the movement until its first working set is logged; after that they have done their job.
-    private var showsWarmUps: Bool { isEditable && exercise.completedSets.isEmpty && !exercise.warmUps.isEmpty }
+    private var showsWarmUps: Bool { isEditable && exercise.completedSets.isEmpty && !exercise.warmUps(for: movement).isEmpty }
 
     private var warmUpList: some View {
-        let ramp = exercise.warmUps
+        let ramp = exercise.warmUps(for: movement)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Warm-up").font(.rowTitle).foregroundStyle(Palette.ink)
@@ -431,12 +456,12 @@ struct ExerciseCard: View {
             Text("Sets").font(.rowTitle).foregroundStyle(Palette.ink)
             Spacer()
             // The movement's trend and every session it was logged in, for the sets to beat.
-            if exercise.exercise != nil {
+            if movement != nil {
                 Button { showHistory = true } label: { MenuChipLabel(text: "History", symbol: "chevron.right") }
                     .buttonStyle(.plain)
                     .accessibilityHint("Shows every session of \(exercise.name) and its trend")
             }
-            if isEditable, exercise.completedSets.isEmpty, let role = exercise.exercise?.role {
+            if isEditable, exercise.completedSets.isEmpty, let role = movement?.role {
                 Menu {
                     Section("Switch scheme for today") {
                         ForEach(SchemePreset.presets(for: role)) { preset in
@@ -568,8 +593,8 @@ struct ExerciseCard: View {
         .id(Self.loggerID(exercise.order))
     }
 
-    /// Add set, Remove and Swap on one line; where Sora's wider words leave no room for all
-    /// three, Swap keeps its glyph alone rather than every label being cut short.
+    /// Add set, Remove, Swap and the movement's settings on one line; where Sora's wider words leave
+    /// no room for them all, Swap keeps its glyph alone rather than every label being cut short.
     private var setControls: some View {
         ViewThatFits(in: .horizontal) {
             setControlsRow(swapLabelled: true)
@@ -607,6 +632,12 @@ struct ExerciseCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Swap movement")
+            }
+            if movement != nil {
+                Button { showSettings = true } label: { GlassIcon(symbol: "slider.horizontal.3", size: 40) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Movement settings")
+                    .accessibilityHint("Weight step, sets and reps, rest, warm-up, note and how often it is suggested")
             }
         }
     }

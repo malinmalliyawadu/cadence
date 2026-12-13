@@ -18,7 +18,7 @@ struct CadenceApp: App {
         _live = State(initialValue: LiveWorkoutService(health: health, rest: rest))
         Self.setChromeFonts()
         SoundEffects.prepare()
-        let schema = Schema([AthleteProfile.self, TrainingSession.self, PlannedExercise.self, SetRecord.self, ForecastDay.self])
+        let schema = Schema([AthleteProfile.self, TrainingSession.self, PlannedExercise.self, SetRecord.self, ForecastDay.self, ExercisePreference.self])
         let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
         do {
             container = try ModelContainer(for: schema, configurations: [configuration])

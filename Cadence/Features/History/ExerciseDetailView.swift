@@ -12,7 +12,10 @@ struct ExerciseDetailSheet: View {
 
     var body: some View {
         NavigationStack {
+            // Leaving a movement out of plans swaps it in the session underneath, so this can turn
+            // into another movement while open and starts over when it does.
             ExerciseDetailView(exercise: exercise, opensSessions: false, historyFirst: historyFirst)
+                .id(exercise.id)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
@@ -34,10 +37,15 @@ struct ExerciseDetailView: View {
     @Query(filter: #Predicate<TrainingSession> { $0.statusRaw == "completed" }, sort: \TrainingSession.date)
     private var sessions: [TrainingSession]
     @Query private var profiles: [AthleteProfile]
+    @Query private var preferences: [ExercisePreference]
+    @State private var showSettings = false
     /// Worked out in the background when the finished sessions change, as on History. Nil until the first pass.
     @State private var history: MovementHistory?
 
     private var bodyweight: Double { profiles.first?.bodyweightKg ?? 0 }
+    /// The movement as the athlete has set it up.
+    private var configured: Exercise { preferences.configured(exercise) }
+    private var notes: String { preferences.preference(for: exercise)?.notes ?? "" }
 
     var body: some View {
         let movement = history?.movements.first
@@ -47,9 +55,13 @@ struct ExerciseDetailView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 8) {
                         DisplayText(text: exercise.name)
-                        Text("\(exercise.primary.displayName) \(exercise.role.rawValue), \(exercise.equipment.rawValue). Loads move in \(Format.kg(exercise.equipment.incrementKg))\u{00A0}kg steps.")
+                        Text("\(exercise.primary.displayName) \(exercise.role.rawValue), \(exercise.equipment.rawValue). Loads move in \(Format.kg(configured.incrementKg))\u{00A0}kg steps.")
                             .font(.body2).foregroundStyle(Palette.inkSecondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        if !notes.isEmpty {
+                            Text(notes).font(.body2).foregroundStyle(Palette.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding(.top, 8)
 
@@ -67,6 +79,13 @@ struct ExerciseDetailView: View {
         }
         .navigationTitle(exercise.primary.displayName)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Movement settings", systemImage: "slider.horizontal.3") { showSettings = true }
+                    .tint(Palette.ink)
+            }
+        }
+        .sheet(isPresented: $showSettings) { ExerciseSettingsSheet(exercise: exercise) }
         .task(id: MovementHistory.Inputs(sessions: sessions.map(\.id), bodyweightKg: bodyweight)) {
             history = await HistoryReader.history(in: context, bodyweightKg: bodyweight, exerciseID: exercise.id)
         }
@@ -97,8 +116,8 @@ struct ExerciseDetailView: View {
     }
 
     private func nextTime(history: [ExerciseHistoryEntry]) -> some View {
-        let next = Progression.nextLoad(for: exercise, history: history, repRange: WorkoutGenerator.openerScheme.reps,
-                                        targetRIR: WorkoutGenerator.openerScheme.rir, bodyweightKg: bodyweight)
+        let scheme = configured.settings.scheme ?? WorkoutGenerator.openerScheme
+        let next = Progression.nextLoad(for: configured, history: history, repRange: scheme.reps, targetRIR: scheme.rir, bodyweightKg: bodyweight)
         return Card {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 10) {

@@ -57,7 +57,7 @@ struct AlwaysIncludedView: View {
         }
         .navigationTitle("Every \(half.displayName.lowercased()) session")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search movement, muscle or equipment")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movement, muscle or equipment")
     }
 
     private func row(_ exercise: Exercise, isIncluded: Bool) -> some View {

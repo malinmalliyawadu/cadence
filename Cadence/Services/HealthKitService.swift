@@ -395,7 +395,7 @@ final class HealthKitService {
             if created > 0 { parts.append("\(created) added") }
             if updated > 0 { parts.append("\(updated) updated") }
             var text = parts.isEmpty ? "Nothing new in Apple Health." : parts.joined(separator: ", ") + " from Apple Health."
-            if let bodyweightKg { text += " Bodyweight \(Format.kg(bodyweightKg)) kg." }
+            if let bodyweightKg { text += " Bodyweight \(Format.decimal(bodyweightKg)) kg." }
             return text
         }
     }

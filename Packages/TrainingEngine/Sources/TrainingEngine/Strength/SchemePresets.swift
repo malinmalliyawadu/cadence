@@ -25,24 +25,29 @@ public struct SchemePreset: Sendable, Hashable, Identifiable {
     }
 }
 
+/// The working weight for a scheme picked for one session.
+public struct SchemeLoad: Sendable, Hashable {
+    public let weightKg: Double
+    /// The movement is due a deload, so the weight is 10% under where the athlete stalled.
+    public let isDeload: Bool
+}
+
 extension Progression {
-    /// The working weight for a scheme the athlete picked this session, straight from the most
-    /// recent estimated one-rep max. Unlike `nextLoad` there is no step cap: moving from eights
-    /// to fives is a deliberate change of rep range, not a jump in fitness. `nil` without history.
+    /// The working weight for a scheme the athlete picked this session, straight from the estimated
+    /// one-rep max progression works from (`basis`). Unlike `nextLoad` there is no step cap: moving
+    /// from eights to fives is a deliberate change of rep range, not a jump in fitness. A movement due
+    /// a deload stays 10% lighter whatever the scheme. `nil` without history.
     public static func load(
         for exercise: Exercise,
         history: [ExerciseHistoryEntry],
         reps: Int,
         rir: Int,
         bodyweightKg: Double = 0
-    ) -> Double? {
+    ) -> SchemeLoad? {
+        guard let basis = basis(for: exercise, history: history, bodyweightKg: bodyweightKg) else { return nil }
         let base = exercise.equipment == .bodyweight ? max(0, bodyweightKg) : 0
-        guard let latest = history
-            .filter({ $0.exerciseID == exercise.id && !$0.workingSets.isEmpty })
-            .max(by: { $0.date < $1.date }),
-            let e1rm = latest.sessionOneRepMax(bodyweightKg: base)
-        else { return nil }
-        let total = load(forOneRepMax: e1rm, reps: reps, rir: rir)
-        return max(0, roundToIncrement(total - base, increment: exercise.equipment.incrementKg))
+        let isDeload = basis.state == .stalled
+        let total = load(forOneRepMax: basis.oneRepMax * (isDeload ? 0.9 : 1), reps: reps, rir: rir)
+        return SchemeLoad(weightKg: exercise.loadable(total - base), isDeload: isDeload)
     }
 }

@@ -29,6 +29,8 @@ public struct StrengthSessionRequest: Sendable {
     /// Exercise IDs the athlete wants in every session of this half, whatever the focus.
     /// They come on top of the six slots and are never picked for one. IDs from the other half are ignored.
     public var alwaysIncluded: [String]
+    /// What the athlete has changed about a movement, by exercise ID. The rest follow the catalogue.
+    public var settings: [String: ExerciseSettings]
 
     public init(
         half: BodyHalf,
@@ -41,7 +43,8 @@ public struct StrengthSessionRequest: Sendable {
         setReduction: Int = 0,
         variationSeed: Int = 0,
         bodyweightKg: Double = 0,
-        alwaysIncluded: [String] = []
+        alwaysIncluded: [String] = [],
+        settings: [String: ExerciseSettings] = [:]
     ) {
         precondition(focus.half == half, "Focus \(focus) does not belong to the \(half) half")
         self.half = half
@@ -55,6 +58,7 @@ public struct StrengthSessionRequest: Sendable {
         self.variationSeed = variationSeed
         self.bodyweightKg = bodyweightKg
         self.alwaysIncluded = alwaysIncluded
+        self.settings = settings
     }
 }
 
@@ -84,24 +88,15 @@ public struct GeneratedStrengthSession: Sendable, Hashable {
 /// accessory, and the first isolation slot, each with an extra set. The rest of the
 /// half is covered by an antagonist compound and a balancing accessory so nothing is
 /// neglected across the week. Movements the athlete always wants are added on top, in
-/// role order. Selection is deterministic for a given request.
+/// role order. Movements the athlete wants more or less of are weighted that way, ones they never
+/// want are left out of the pool, and a movement with its own sets and reps keeps them in
+/// whichever slot it fills. Selection is deterministic for a given request.
 public enum WorkoutGenerator {
     private struct Slot {
         enum Target { case focus, antagonist, balance, finisher }
         let target: Target
         let roles: [ExerciseRole]
         let scheme: SetScheme
-    }
-
-    public struct SetScheme: Sendable, Hashable {
-        public let sets: Int
-        public let reps: ClosedRange<Int>
-        public let rir: Int
-        public init(sets: Int, reps: ClosedRange<Int>, rir: Int) {
-            self.sets = sets
-            self.reps = reps
-            self.rir = rir
-        }
     }
 
     public static let openerScheme = SetScheme(sets: 4, reps: 5...8, rir: 2)
@@ -123,7 +118,8 @@ public enum WorkoutGenerator {
     public static func generate(_ request: StrengthSessionRequest) -> GeneratedStrengthSession {
         let added = alwaysIncluded(in: request)
         let pool = ExerciseLibrary.exercises(for: request.half)
-            .filter { request.availableEquipment.contains($0.equipment) && !added.contains($0) }
+            .map { $0.configured(with: request.settings[$0.id]) }
+            .filter { request.availableEquipment.contains($0.equipment) && $0.settings.suggestion != .never && !added.contains($0) }
 
         var chosen: [Exercise] = []
         var prescriptions: [ExercisePrescription] = []
@@ -133,27 +129,9 @@ public enum WorkoutGenerator {
             chosen.append(exercise)
 
             let isFocus = slot.target == .focus
-            var sets = slot.scheme.sets + (isFocus && slot.roles.contains(.compound) && index > 0 ? 1 : 0)
-            if exercise.role != .isolation { sets = max(2, sets - request.setReduction) }
-
-            let progression = Progression.nextLoad(
-                for: exercise,
-                history: request.history,
-                repRange: slot.scheme.reps,
-                targetRIR: slot.scheme.rir,
-                readiness: request.readiness,
-                readinessReason: request.readinessReason,
-                bodyweightKg: request.bodyweightKg
-            )
-            prescriptions.append(ExercisePrescription(
-                exercise: exercise,
-                sets: sets,
-                repRange: slot.scheme.reps,
-                targetRIR: slot.scheme.rir,
-                weightKg: progression.weightKg,
-                isFocus: isFocus,
-                rationale: progression.rationale
-            ))
+            let sets = slot.scheme.sets + (isFocus && slot.roles.contains(.compound) && index > 0 ? 1 : 0)
+            let scheme = SetScheme(sets: sets, reps: slot.scheme.reps, rir: slot.scheme.rir)
+            prescriptions.append(prescription(for: exercise, slotScheme: scheme, isFocus: isFocus, request: request))
         }
 
         for exercise in added {
@@ -177,8 +155,13 @@ public enum WorkoutGenerator {
 
     /// The prescription for an always-included movement, progressed from its own history like any slot.
     public static func prescription(adding exercise: Exercise, for request: StrengthSessionRequest) -> ExercisePrescription {
-        let scheme = addedScheme(for: exercise.role)
-        let sets = exercise.role == .isolation ? scheme.sets : max(2, scheme.sets - request.setReduction)
+        prescription(for: exercise, slotScheme: addedScheme(for: exercise.role), isFocus: false, request: request)
+    }
+
+    /// Prescribes a movement: the athlete's own sets and reps if it has them, else the slot's.
+    private static func prescription(for exercise: Exercise, slotScheme: SetScheme, isFocus: Bool, request: StrengthSessionRequest) -> ExercisePrescription {
+        let plannerScheme = slotScheme.reduced(by: request.setReduction, for: exercise.role)
+        let scheme = exercise.settings.scheme?.reduced(by: request.setReduction, for: exercise.role) ?? plannerScheme
         let progression = Progression.nextLoad(
             for: exercise,
             history: request.history,
@@ -190,12 +173,14 @@ public enum WorkoutGenerator {
         )
         return ExercisePrescription(
             exercise: exercise,
-            sets: sets,
+            sets: scheme.sets,
             repRange: scheme.reps,
             targetRIR: scheme.rir,
             weightKg: progression.weightKg,
-            isFocus: false,
-            rationale: progression.rationale
+            isFocus: isFocus,
+            rationale: progression.rationale,
+            plannerScheme: plannerScheme,
+            isDeload: progression.decision == .deload
         )
     }
 
@@ -212,6 +197,7 @@ public enum WorkoutGenerator {
             .filter { seen.insert($0).inserted }
             .compactMap(ExerciseLibrary.exercise(id:))
             .filter { $0.half == request.half }
+            .map { $0.configured(with: request.settings[$0.id]) }
     }
 
     // MARK: Selection
@@ -252,12 +238,22 @@ public enum WorkoutGenerator {
                 return slot.target != .focus || !focusMuscles.isDisjoint(with: candidate.muscles)
             }
         }
+        if candidates.isEmpty, slot.target == .focus {
+            // The half's only isolation work for the focus is taken, excluded or needs equipment the
+            // gym lacks (quads without leg extensions): heavier focus work fills the slot.
+            candidates = pool.filter { !chosen.contains($0) && focusMuscles.contains($0.primary) }
+        }
         guard !candidates.isEmpty else { return nil }
 
         // Opener: the focus's preferred openers, favouring one the athlete has actually logged.
         // Someone with 100 sets of Hammer Strength incline press and 3 of barbell bench should
         // open on the machine they know, not the textbook lift.
+        // What they asked for more of comes first, and what they asked for less of only opens when
+        // nothing else can.
         if index == 0 {
+            let wanted = candidates.filter { $0.settings.suggestion == .more }
+            let neutral = candidates.filter { $0.settings.suggestion != .less }
+            candidates = !wanted.isEmpty ? wanted : !neutral.isEmpty ? neutral : candidates
             let familiarity = request.familiarity
             let preferred = request.focus.preferredOpeners.compactMap { id in candidates.first { $0.id == id } }
             if let known = preferred.filter({ familiarity[$0.id, default: 0] > 0 }).max(by: { familiarity[$0.id, default: 0] < familiarity[$1.id, default: 0] }) {
@@ -270,11 +266,18 @@ public enum WorkoutGenerator {
         }
 
         // Score: avoid repeating last session, avoid repeating a pattern already in this session,
-        // prefer the first role listed for the slot. Ties rotate with the variation seed.
+        // prefer the first role listed for the slot. Ties rotate with the variation seed. Asking for
+        // more or less of a movement outweighs familiarity but not having done it last session, so
+        // a movement suggested more still rotates.
         let ranked = candidates.enumerated().map { offset, exercise -> (Exercise, Double) in
             var score = 0.0
             if request.recentExerciseIDs.contains(exercise.id) { score -= 10 }
             if let sessions = request.familiarity[exercise.id], sessions > 0 { score += min(6, 2 + Double(sessions) * 0.5) }
+            switch exercise.settings.suggestion {
+            case .more: score += 8
+            case .less: score -= 8
+            case .normal, .never: break
+            }
             if usedPatterns.contains(exercise.pattern) { score -= 4 }
             if let roleIndex = slot.roles.firstIndex(of: exercise.role) { score -= Double(roleIndex) * 2 }
             if slot.target == .focus, exercise.unilateral { score += 1 } // unilateral focus work is a feature, not a fallback

@@ -7,10 +7,15 @@ and the weather, generates every strength session, and progresses load from reps
 ## Layout
 
 - `Packages/TrainingEngine` - pure Swift, Foundation only, all the maths. `swift test` runs
-  133 tests in under a second. Everything that decides what to train lives here, never in views.
+  162 tests in under a second. Everything that decides what to train lives here, never in views.
   - `Strength/Progression.swift` - RIR-driven load prescription (see below).
   - `Strength/WorkoutGenerator.swift` - six-slot session builder with focus, antagonist and balance slots, plus the
-    movements the athlete always wants in an upper or lower session (Settings, In every session).
+    movements the athlete always wants in an upper or lower session (Settings, In every session). A movement set to
+    more or less often moves up or down its slot's scoring; one set to never is left out, unless it is always included.
+  - `Exercises/ExerciseSettings.swift` - the athlete's own settings for one movement, all optional: weight step, lightest
+    and starting weight, sets, reps and RIR, rest, warm-up, and how often to suggest it. `Exercise.configured(with:)`
+    puts them on the catalogue movement, and the effective values (`incrementKg`, `loadable(_:)`) are what progression,
+    warm-ups, rest and scheme switches read. Never read a catalogue default directly.
   - `Strength/SwapRanking.swift` - orders replacements for a movement: same muscle and pattern, then the focus, then familiarity.
   - `Strength/StrengthWorkoutRecord.swift` - a finished session as a Health workout: span from the logged sets, active energy from MET by session RPE.
   - `Strength/WarmUp.swift` - the warm-up ramp before a movement's working sets, modelled on the athlete's own log
@@ -21,7 +26,7 @@ and the weather, generates every strength session, and progresses load from reps
   - `Strength/ExerciseTrend.swift` - a movement over time: one point per session (e1RM with bodyweight for bodyweight
     movements, top set, volume), bests, and a window's change and direction from a least-squares slope (half a percent
     of the mean a week).
-  - `Strength/SchemePresets.swift` - per-session scheme switches (Heavy, Strength, Hypertrophy, Volume, Pump) and the weight for a new rep range from the latest e1RM, deload kept.
+  - `Strength/SchemePresets.swift` - per-session scheme switches (Heavy, Strength, Hypertrophy, Volume, Pump) and the weight for a new rep range from the e1RM progression works from, deload kept.
   - `Load/TrainingLoad.swift` - session-RPE load, EWMA acute:chronic ratio, monotony, strain, readiness.
   - `Load/Recovery.swift` - today's recovery from HRV, resting heart rate and sleep against the athlete's own baselines.
   - `Planning/WeekPlanner.swift` - weekly load budget, then exhaustive scored search over day assignments.
@@ -42,9 +47,14 @@ and the weather, generates every strength session, and progresses load from reps
     and `HistoryReader` works it out on a background context, since reading every logged set on the main one stalls taps.
   - `Features/Running/` - Race times on Home (predictions against the goal) and its explainer, and how a quality
     run's workout reads. The goal is set in Settings, Race goal (`Features/Settings/RaceGoalSection.swift`).
+  - `Features/Settings/ExerciseSettingsSheet.swift` - everything about one movement: how often to suggest it, a note, its
+    weights, its own sets and reps, rest and warm-up. Opened from the movement's card in a session, its own screen, or
+    Settings, All movements (`MovementsView.swift`, the changed ones first). Nothing applies until Save.
   - `Features/Home/ExplainerSheet.swift` - what tapping Training load, Recovery, Monotony or Strain on Home slides up:
     the number, a chart of the athlete's own data behind it, the sum with today's values, and what the planner does with it.
   - `Services/PlanCoordinator.swift` - bridges the store and the engine; the only place that persists plans.
+    `configure` saves a movement's settings and re-prescribes it in sessions from today on that it has no logged or
+    hand-planned set in. "Never" swaps it out of them; more and less often only count when a week is next planned.
   - `Services/HealthKitService.swift` - runs, yoga and strength workouts from Apple Health, effort from Workout Effort Score,
     and HRV, resting heart rate and sleep for recovery;
     saves finished strength sessions back as Traditional Strength Training workouts with the rated effort as their Workout Effort Score.
@@ -135,7 +145,10 @@ Run the parser over a real file: `CADENCE_EXPORT=~/Downloads/WorkoutExport.csv s
   The next prescription is the load that puts the bottom of the rep range at the target RIR.
   Where several sets are rated (older logs) the median is used; where none are (imports, or the
   athlete stopped early) the last working set is assumed to land on the target. Jumps are capped at two increments.
-  Three sessions without e1RM growth trigger a 10% deload. Bodyweight movements progress on
+  Three sessions without e1RM growth trigger a 10% deload, off the best of those three (where the athlete
+  stalled, not the worst day). A deload session is remembered (`PlannedExercise.isDeload`): it never sets the
+  estimate or counts toward a stall, so the session after it picks up from the best before it, and the stall
+  count starts again. Without that a light deload estimates low and deloads again every week. Bodyweight movements progress on
   bodyweight plus added load, so dips and pull-ups are not stuck at "0 kg".
 - **One load scale for everything.** Session RPE times minutes (Foster). Every session takes the
   athlete's 1 to 10 rating, on Apple's Workout Effort Score scale. Finishing a strength session asks for
@@ -167,6 +180,11 @@ Run the parser over a real file: `CADENCE_EXPORT=~/Downloads/WorkoutExport.csv s
 ## Conventions
 
 - Weights are kilograms, per hand for dumbbells, added load for bodyweight movements.
+- Show a weight with `Format.kg` (up to two decimals, so a 1.25 kg step reads right); `Format.decimal` is one decimal,
+  for bodyweight and effort.
+- A movement's settings live in `ExercisePreference`, one row per changed movement. In the app, get movements through
+  `PlanCoordinator.movement(for:in:)` or `[ExercisePreference].configured(_:)`, not straight from the catalogue, or the
+  athlete's settings are ignored. `PlannedExercise.plannerScheme` keeps what the planner chose, to go back to.
 - Dates: the week starts Monday (`PlanCoordinator.calendar`). Day indices in preferences are 0 = Monday.
 - Warm-ups are not `SetRecord`s: they are worked out from the first working set's weight (`PlannedExercise.warmUps`),
   ticked off in `warmUpsDone`, and shown only until that first set is logged. They never reach progression, load or Health.
