@@ -16,7 +16,7 @@ struct ChangeSessionButton: View {
             .disabled(!isAvailable)
             .opacity(isAvailable ? 1 : 0)
             .accessibilityHidden(!isAvailable)
-            .accessibilityHint("Changes the focus, the type or the day")
+            .accessibilityHint("Changes what the session is, or its day")
             .sheet(isPresented: $isPresented) { ChangeSessionSheet(session: session) }
     }
 }
@@ -46,43 +46,28 @@ private struct ChangeChip: View {
 
 // MARK: A session
 
-/// Everything about a planned session that can change before it starts, laid out with room:
-/// the focus (or the half), a run's type, and the day, as a list of the week's other days.
-/// A tap applies the change and closes the sheet.
+/// Everything about a planned session that can change before it starts, laid out with room: what
+/// it is, be that another focus or another kind of training altogether, and the day, as a list of
+/// the week's other days. A tap applies the change and closes the sheet.
 struct ChangeSessionSheet: View {
     let session: TrainingSession
     @Environment(\.modelContext) private var context
     @Environment(PlanCoordinator.self) private var coordinator
+    @Environment(RestTimerService.self) private var rest
+    @Environment(LiveWorkoutService.self) private var live
     @Environment(\.dismiss) private var dismiss
-    @State private var half: BodyHalf = .upper
 
     var body: some View {
         ChangeSheetFrame(title: "Change \(session.title.lowercased())", subtitle: Format.weekday.string(from: session.date)) {
-            switch session.modality {
-            case .strength:
-                ChangeSection(title: "Focus") {
-                    ChipPicker(title: "Half", selection: $half, options: BodyHalf.allCases.map { ($0, "\($0.displayName) body") })
-                    FocusGrid(half: half, current: session.half == half ? session.focus : nil) { focus in
-                        apply { coordinator.regenerate(session, half: half, focus: focus, in: context) }
+            SessionChoices(date: session.date, current: session) { choice in
+                apply {
+                    // A lift that becomes something else is not happening, so nothing keeps timing or recording it.
+                    if session.modality == .strength, choice.modality != .strength {
+                        rest.stop(for: session)
+                        live.discard(session)
                     }
+                    coordinator.change(session, to: choice, in: context)
                 }
-            case .running:
-                ChangeSection(title: "Run type") {
-                    ForEach(RunKind.allCases, id: \.self) { kind in
-                        // The current type at the minutes it is planned for; another at its own default.
-                        let isCurrent = kind == session.runKind
-                        let minutes = isCurrent ? session.plannedMinutes : kind.defaultMinutes
-                        let quality = kind != .quality ? nil : isCurrent ? coordinator.runTarget(for: session, in: context).structure
-                            : coordinator.qualityPreview(weekStart: session.weekStart, minutes: minutes, in: context)
-                        OptionRow(symbol: Modality.running.symbolName, tint: Palette.sky, title: quality?.workout.displayName ?? kind.displayName,
-                                  detail: kind.changeDetail(minutes: minutes, quality: quality),
-                                  isCurrent: isCurrent) {
-                            apply { coordinator.changeRunKind(session, to: kind, in: context) }
-                        }
-                    }
-                }
-            case .yoga:
-                EmptyView()
             }
             if !days.isEmpty {
                 ChangeSection(title: "Day", footer: "Sessions you have already done stay where they are.") {
@@ -97,7 +82,6 @@ struct ChangeSessionSheet: View {
                 }
             }
         }
-        .onAppear { half = session.half ?? .upper }
     }
 
     /// Other sessions and rest days in the week, in day order. A day with no session is a move;
@@ -123,28 +107,11 @@ struct RestDaySheet: View {
     @Environment(\.modelContext) private var context
     @Environment(PlanCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
-    @State private var half: BodyHalf = .upper
 
     var body: some View {
         ChangeSheetFrame(title: "Train instead", subtitle: "\(Format.weekday.string(from: date)), a rest day") {
-            ChangeSection(title: "Lift") {
-                ChipPicker(title: "Half", selection: $half, options: BodyHalf.allCases.map { ($0, "\($0.displayName) body") })
-                FocusGrid(half: half, current: nil) { focus in
-                    apply { coordinator.addStrength(on: date, half: half, focus: focus, in: context) }
-                }
-            }
-            ChangeSection(title: "Run or class") {
-                ForEach(RunKind.allCases, id: \.self) { kind in
-                    let quality = kind == .quality ? coordinator.qualityPreview(weekStart: coordinator.weekStart(containing: date), minutes: kind.defaultMinutes, in: context) : nil
-                    OptionRow(symbol: Modality.running.symbolName, tint: Palette.sky, title: quality?.workout.displayName ?? kind.displayName,
-                              detail: kind.changeDetail(minutes: kind.defaultMinutes, quality: quality)) {
-                        apply { coordinator.addRun(on: date, kind: kind, in: context) }
-                    }
-                }
-                OptionRow(symbol: Modality.yoga.symbolName, tint: Palette.orchid, title: "Hot yoga",
-                          detail: "\(Int(coordinator.profile(in: context).yogaMinutes)) min, counts as recovery") {
-                    apply { coordinator.addYoga(on: date, in: context) }
-                }
+            SessionChoices(date: date) { choice in
+                apply { coordinator.add(choice, on: date, in: context) }
             }
             let candidates = coordinator.moveCandidates(to: date, in: context)
             if !candidates.isEmpty {
@@ -167,6 +134,71 @@ struct RestDaySheet: View {
 }
 
 // MARK: Pieces
+
+/// Everything a day's session can be: a lift for any focus, any type of run, or a class. One
+/// picker holds them all, so whatever the session is now, the rest are in sight at half height.
+/// It opens on the session's own kind, with what it is now checked.
+private struct SessionChoices: View {
+    let date: Date
+    let current: TrainingSession?
+    let onPick: (SessionChoice) -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(PlanCoordinator.self) private var coordinator
+    @State private var group: Group
+
+    private enum Group: Hashable {
+        case lift(BodyHalf), runOrClass
+    }
+
+    init(date: Date, current: TrainingSession? = nil, onPick: @escaping (SessionChoice) -> Void) {
+        self.date = date
+        self.current = current
+        self.onPick = onPick
+        let isLift = current.map { $0.modality == .strength } ?? true
+        _group = State(initialValue: isLift ? .lift(current?.half ?? .upper) : .runOrClass)
+    }
+
+    var body: some View {
+        ChangeSection(title: "Session") {
+            ChipPicker(title: "Session", selection: $group,
+                       options: BodyHalf.allCases.map { (.lift($0), "\($0.displayName) body") } + [(.runOrClass, "Run or class")])
+            switch group {
+            case .lift(let half):
+                FocusGrid(half: half, current: current?.focus) { onPick(.lift($0)) }
+            case .runOrClass:
+                runsAndClass.transition(.opacity.animation(Motion.settle))
+            }
+        }
+    }
+
+    private var runsAndClass: some View {
+        VStack(spacing: 10) {
+            ForEach(RunKind.allCases, id: \.self) { kind in
+                // The current type at the minutes it is planned for; another at its own default.
+                let isCurrent = kind == current?.runKind
+                let minutes = isCurrent ? current?.plannedMinutes ?? kind.defaultMinutes : kind.defaultMinutes
+                let quality = quality(kind, minutes: minutes, isCurrent: isCurrent)
+                OptionRow(symbol: Modality.running.symbolName, tint: Palette.sky, title: quality?.workout.displayName ?? kind.displayName,
+                          detail: kind.changeDetail(minutes: minutes, quality: quality), isCurrent: isCurrent) {
+                    onPick(.run(kind))
+                }
+            }
+            let isYoga = current?.modality == .yoga
+            let yogaMinutes = isYoga ? current?.plannedMinutes : nil
+            OptionRow(symbol: Modality.yoga.symbolName, tint: Palette.orchid, title: "Hot yoga",
+                      detail: "\(Int(yogaMinutes ?? coordinator.profile(in: context).yogaMinutes)) min, counts as recovery", isCurrent: isYoga) {
+                onPick(.yoga)
+            }
+        }
+    }
+
+    /// What a quality run's hard part is: the session's own when it is one, else the week's.
+    private func quality(_ kind: RunKind, minutes: Double, isCurrent: Bool) -> QualityStructure? {
+        guard kind == .quality else { return nil }
+        if isCurrent, let current { return coordinator.runTarget(for: current, in: context).structure }
+        return coordinator.qualityPreview(weekStart: coordinator.weekStart(containing: date), minutes: minutes, in: context)
+    }
+}
 
 /// The sheet both changes share: a title and the day under it, a close button, and sections that
 /// scroll. Opens at half height, which holds the common choice, and pulls up for the rest.

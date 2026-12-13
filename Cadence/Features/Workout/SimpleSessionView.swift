@@ -85,15 +85,16 @@ struct SimpleSessionView: View {
                 }
             }
         }
-        .onChange(of: session.runKindRaw) { _, _ in
-            minutes = session.plannedMinutes
-            rpe = session.runKind?.defaultRPE ?? rpe
-        }
-        .onAppear {
-            minutes = session.actualMinutes ?? session.plannedMinutes
-            rpe = session.rpe ?? session.runKind?.defaultRPE ?? 5
-            distance = session.distanceKm ?? (session.plannedMinutes / 6.2 * 2).rounded() / 2
-        }
+        // Another type of run, or a run that became a class or the other way round, starts from its own plan.
+        .onChange(of: session.runKindRaw) { _, _ in startFromPlan() }
+        .onAppear { startFromPlan() }
+    }
+
+    /// Sets the controls to what was done, or to the plan until something is.
+    private func startFromPlan() {
+        minutes = session.actualMinutes ?? session.plannedMinutes
+        rpe = session.rpe ?? session.runKind?.defaultRPE ?? 5
+        distance = session.distanceKm ?? (session.plannedMinutes / 6.2 * 2).rounded() / 2
     }
 
     /// Minutes against the plan. The ring fills as the duration reaches what was planned;

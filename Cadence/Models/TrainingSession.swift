@@ -6,6 +6,21 @@ enum SessionStatus: String, Codable, Sendable {
     case planned, completed, skipped
 }
 
+/// What the athlete can make a day's session: a lift for a focus, a type of run, or a yoga class.
+enum SessionChoice {
+    case lift(FocusArea)
+    case run(RunKind)
+    case yoga
+
+    var modality: Modality {
+        switch self {
+        case .lift: .strength
+        case .run: .running
+        case .yoga: .yoga
+        }
+    }
+}
+
 /// One planned or completed session of any modality.
 @Model
 final class TrainingSession {
@@ -70,6 +85,26 @@ final class TrainingSession {
     }
 
     var modality: Modality { Modality(rawValue: modalityRaw) ?? .strength }
+
+    /// Turns a session still to do into another modality, dropping everything that described the old
+    /// one. That includes a workout linked before it was reopened: the workout was not this session.
+    func become(_ modality: Modality) {
+        modalityRaw = modality.rawValue
+        exercises = []
+        half = nil
+        focus = nil
+        recoveryFactor = 1
+        recordedLive = false
+        runKind = nil
+        qualityWorkout = nil
+        distanceKm = nil
+        rpe = nil
+        actualMinutes = nil
+        averageHeartRate = nil
+        activeKilocalories = nil
+        healthWorkoutID = nil
+        importKey = nil
+    }
 
     var status: SessionStatus {
         get { SessionStatus(rawValue: statusRaw) ?? .planned }
