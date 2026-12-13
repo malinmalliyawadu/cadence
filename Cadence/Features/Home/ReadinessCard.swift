@@ -34,9 +34,14 @@ struct ReadinessCard: View {
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 TitleIcon(symbol: zone.symbolName, tint: zone.tint)
-                Text("Training load").font(.rowTitle).foregroundStyle(Palette.ink)
-                InfoGlyph()
-                Spacer(minLength: 8)
+                // One line beside the longest zone name, "Building baseline"; a narrow phone shrinks it a little.
+                HStack(spacing: 6) {
+                    Text("Training load").font(.rowTitle).foregroundStyle(Palette.ink)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    InfoGlyph()
+                }
+                .layoutPriority(1)
+                Spacer(minLength: 0)
                 StatusChip(text: zone.displayName, tint: zone.tint)
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -75,9 +80,11 @@ private struct RecoverySection: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 TitleIcon(symbol: "waveform.path.ecg", tint: tint)
-                Text("Recovery").font(.rowTitle).foregroundStyle(Palette.ink)
-                InfoGlyph()
-                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    Text("Recovery").font(.rowTitle).foregroundStyle(Palette.ink)
+                    InfoGlyph()
+                }
+                Spacer(minLength: 0)
                 StatusChip(text: recovery.level?.displayName ?? "Learning", tint: tint)
             }
             Text(recovery.headline(lifting))

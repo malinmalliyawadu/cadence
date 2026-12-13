@@ -190,8 +190,9 @@ Run the parser over a real file: `CADENCE_EXPORT=~/Downloads/WorkoutExport.csv s
   a progress ring). Every control is Liquid Glass: toolbar and section-header menus, segmented pickers
   (one glass track, the violet sliding), secondary buttons, steppers, option rows and tiles, and the floating rest card.
   The one primary button is glass tinted with the violet. Cards that open something stay flat cards.
-  "Change" opens a sheet (`Features/Workout/ChangeSheets.swift`) rather than a menu: focus tiles, run types, and the
-  week's other days as rows. Outlined chips for facts, a progress ring as the hero on run and yoga screens, hatched bars for
+  "Change" opens a sheet (`Features/Workout/ChangeSheets.swift`) rather than a menu: one
+  picker (upper, lower, run or class) over focus tiles or run and yoga rows, then the week's other days as rows. Any
+  planned session can become any other, whatever the week's plan has left; the weekly counts in Settings only guide the planner. Outlined chips for facts, a progress ring as the hero on run and yoga screens, hatched bars for
   weekly load, the icon's mark (`OrbitMark`) on the empty week. Sora throughout, words at medium weight, numbers semibold monospaced.
   Running and yoga use sky and orchid, either side of the violet, only where charts need to tell modalities apart.
   Weight and reps take keyboard entry as well as the steppers. Side margins are `Metrics.gutter` (16), in line with

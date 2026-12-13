@@ -329,10 +329,47 @@ final class PlanCoordinator {
         try? context.save()
     }
 
-    /// Rebuilds a planned strength session for a different half or focus. Only allowed
-    /// before anything is logged, so history stays truthful.
-    func regenerate(_ session: TrainingSession, half: BodyHalf, focus: FocusArea, in context: ModelContext) {
-        guard session.modality == .strength, session.status == .planned, session.loggedSetCount == 0, focus.half == half else { return }
+    /// Makes a planned session anything the athlete would rather do that day, whatever it was and
+    /// however many of that kind the week already holds. Only allowed before anything is logged, so
+    /// history stays truthful.
+    func change(_ session: TrainingSession, to choice: SessionChoice, in context: ModelContext) {
+        guard session.status == .planned, session.loggedSetCount == 0 else { return }
+        if session.modality != choice.modality {
+            for exercise in session.exercises { context.delete(exercise) }
+            session.become(choice.modality)
+        }
+        fill(session, with: choice, in: context)
+        try? context.save()
+    }
+
+    /// Puts a session on a day the plan left free.
+    func add(_ choice: SessionChoice, on day: Date, in context: ModelContext) {
+        let start = calendar.startOfDay(for: day)
+        // 6 am, the hour the planner gives a day's first session.
+        let session = TrainingSession(date: calendar.date(byAdding: .hour, value: 6, to: start) ?? start, modality: choice.modality,
+                                      plannedMinutes: 0, weekStart: weekStart(containing: start))
+        context.insert(session)
+        fill(session, with: choice, in: context)
+        try? context.save()
+    }
+
+    /// Plans a session of the choice's modality as that choice, at its default length.
+    private func fill(_ session: TrainingSession, with choice: SessionChoice, in context: ModelContext) {
+        switch choice {
+        case .lift(let focus):
+            generateLift(session, focus: focus, in: context)
+        case .run(let kind):
+            session.runKind = kind
+            session.qualityWorkout = kind == .quality ? qualityWorkout(weekStart: session.weekStart, goal: profile(in: context).runGoal) : nil
+            session.plannedMinutes = kind.defaultMinutes
+        case .yoga:
+            session.plannedMinutes = profile(in: context).yogaMinutes
+        }
+    }
+
+    /// Builds a strength session's movements for a focus, at the loads its day's readiness calls for.
+    private func generateLift(_ session: TrainingSession, focus: FocusArea, in context: ModelContext) {
+        let half = focus.half
         let profile = profile(in: context)
         let readiness = readiness(on: session.date, entries: loadEntries(in: context))
         let recent = Set(lastCompletedStrength(half: half, in: context)?.exercises.map(\.exerciseID) ?? [])
@@ -355,7 +392,6 @@ final class PlanCoordinator {
         session.focus = focus
         session.recoveryFactor = readiness.recovery?.loadMultiplier ?? 1
         session.plannedMinutes = generated.estimatedMinutes.rounded()
-        try? context.save()
     }
 
     /// Sets the movements added to every session of a half, and brings upcoming sessions that
@@ -426,33 +462,6 @@ final class PlanCoordinator {
         applyRecovery(in: context)
     }
 
-    /// Puts a lift on a day the plan left free.
-    func addStrength(on day: Date, half: BodyHalf, focus: FocusArea, in context: ModelContext) {
-        let session = insertSession(on: day, modality: .strength, minutes: 0, in: context)
-        regenerate(session, half: half, focus: focus, in: context)
-    }
-
-    func addRun(on day: Date, kind: RunKind, in context: ModelContext) {
-        let session = insertSession(on: day, modality: .running, minutes: kind.defaultMinutes, in: context)
-        session.runKind = kind
-        session.qualityWorkout = kind == .quality ? qualityWorkout(weekStart: session.weekStart, goal: profile(in: context).runGoal) : nil
-        try? context.save()
-    }
-
-    func addYoga(on day: Date, in context: ModelContext) {
-        _ = insertSession(on: day, modality: .yoga, minutes: profile(in: context).yogaMinutes, in: context)
-        try? context.save()
-    }
-
-    /// A planned session at 6 am, the hour the planner gives a day's first session.
-    private func insertSession(on day: Date, modality: Modality, minutes: Double, in context: ModelContext) -> TrainingSession {
-        let start = calendar.startOfDay(for: day)
-        let session = TrainingSession(date: calendar.date(byAdding: .hour, value: 6, to: start) ?? start, modality: modality,
-                                      plannedMinutes: minutes, weekStart: weekStart(containing: start))
-        context.insert(session)
-        return session
-    }
-
     /// Planned sessions elsewhere in the week that could move to `day`. A missed one earlier in
     /// the week counts, so it can be made up; one with sets logged is under way and stays.
     func moveCandidates(to day: Date, in context: ModelContext) -> [TrainingSession] {
@@ -468,15 +477,6 @@ final class PlanCoordinator {
         return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: session.weekStart) }.filter { day in
             day >= today && !calendar.isDate(day, inSameDayAs: session.date) && !week.contains { calendar.isDate($0.date, inSameDayAs: day) }
         }
-    }
-
-    /// Changes a planned run's type. Minutes follow the type's default unless the athlete already shortened it.
-    func changeRunKind(_ session: TrainingSession, to kind: RunKind, in context: ModelContext) {
-        guard session.modality == .running, session.status == .planned else { return }
-        session.runKind = kind
-        session.qualityWorkout = kind == .quality ? qualityWorkout(weekStart: session.weekStart, goal: profile(in: context).runGoal) : nil
-        session.plannedMinutes = kind.defaultMinutes
-        try? context.save()
     }
 
     /// Other planned sessions in the same week, for swapping.
