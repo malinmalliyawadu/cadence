@@ -24,7 +24,8 @@ case, no em dashes, words that say what happens.
 ## App privacy
 
 - Privacy policy URL: https://malinmalliyawadu.github.io/cadence-site/privacy.html
-- Data collection: **Data not collected.** Training data and Health data never leave the device.
+- Data collection: **Data not collected.** Training data and Health data leave the device only in a
+  file the athlete shares from Settings, which the developer never receives.
   Forecast coordinates go from the device to Apple Weather, which is Apple's service and not
   collection by the developer.
 
