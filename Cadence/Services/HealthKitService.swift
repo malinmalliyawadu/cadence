@@ -181,6 +181,15 @@ final class HealthKitService {
         return (sample.quantity.doubleValue(for: .gramUnit(with: .kilo)), sample.startDate)
     }
 
+    /// Every bodyweight reading in Health from `start` on, or all of them, oldest first.
+    func bodyMassHistory(since start: Date?) async throws -> [BodyweightReading] {
+        let predicate = start.map { HKQuery.predicateForSamples(withStart: $0, end: nil) }
+        let descriptor = HKSampleQueryDescriptor(predicates: [.quantitySample(type: bodyMassType, predicate: predicate)], sortDescriptors: [SortDescriptor(\.startDate)])
+        return try await descriptor.result(for: store).map {
+            BodyweightReading(date: $0.startDate, kilograms: $0.quantity.doubleValue(for: .gramUnit(with: .kilo)))
+        }
+    }
+
     /// Max and resting heart rate for zones. Max blends the robust observed peak over six months
     /// with the age prediction; resting is the median of the last two weeks of daily readings.
     func heartRateFigures() async throws -> (maximum: Int?, resting: Int?) {

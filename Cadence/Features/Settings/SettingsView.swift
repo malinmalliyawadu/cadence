@@ -286,6 +286,16 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink { ShareTrainingView() } label: {
+                        Label("Share training data", systemImage: "square.and.arrow.up")
+                    }
+                } header: {
+                    Text("Export").formHeader()
+                } footer: {
+                    Text("Makes a file of your sessions, records and bodyweight to share with a coach or an assistant like Claude.").formFooter()
+                }
+
+                Section {
                     NavigationLink("Credits") { CreditsView() }
                 }
 

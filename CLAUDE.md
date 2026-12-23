@@ -7,7 +7,7 @@ and the weather, generates every strength session, and progresses load from reps
 ## Layout
 
 - `Packages/TrainingEngine` - pure Swift, Foundation only, all the maths. `swift test` runs
-  162 tests in under a second. Everything that decides what to train lives here, never in views.
+  172 tests in under a second. Everything that decides what to train lives here, never in views.
   - `Strength/Progression.swift` - RIR-driven load prescription (see below).
   - `Strength/WorkoutGenerator.swift` - six-slot session builder with focus, antagonist and balance slots, plus the
     movements the athlete always wants in an upper or lower session (Settings, In every session). A movement set to
@@ -36,6 +36,9 @@ and the weather, generates every strength session, and progresses load from reps
     solved for time), a race goal (5 or 10 km) with its gap, progress since it was set and a projected date from the
     twelve-week trend, and the quality-run rotation a goal brings (intervals, threshold, speed reps, one a week),
     each sized to the run's planned minutes.
+  - `Export/TrainingExport.swift` - the athlete's training as one JSON file for a reader that has never seen Cadence:
+    ISO dates, units in the keys, movement names, all-time records, and notes on what the numbers mean. Compact on
+    purpose, since an assistant reading it pays by length.
   - `Import/WorkoutExportParser.swift` + `Exercises/ExerciseAliases.swift` - CSV import and name mapping.
 - `Cadence/` - the app. SwiftUI, SwiftData, Swift Charts, HealthKit, CoreLocation, MapKit (reverse geocoding). iOS 26+.
   - `Features/History/` - the History tab: finished sessions by month (filter by modality, search by movement), and every
@@ -63,6 +66,9 @@ and the weather, generates every strength session, and progresses load from reps
     left alone, and planned, skipped or setless sessions on an imported day are replaced (a watch workout linked to a
     replaced lift moves to the import). "Replace existing history" (`-importReplace` at launch) wipes every session
     first. Imports are never written to Health. Apple Health is the source for runs, yoga and bodyweight.
+  - `Services/TrainingExportService.swift` + `Features/Settings/ShareTrainingView.swift` - Settings, Share training data:
+    4 weeks, 12 weeks or everything, written to the temporary folder and handed to the share sheet. Finished sessions
+    only, with bodyweight history from Health. Nothing is sent unless the athlete shares it.
   - `Services/RestTimerService.swift` - logging a set starts the rest before the next one: a card on the session screen,
     a Live Activity (Lock Screen and Dynamic Island) and a "Rest over" notification, asked for on the first rest.
     Reads the activity back when the app comes to the front, since its +30 s and Skip buttons work in the background.
