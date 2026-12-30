@@ -4,6 +4,7 @@ import Testing
 import TrainingEngine
 @testable import Cadence
 
+extension NetworkTests {
 @MainActor
 @Suite("Send to my server", .serialized)
 struct ServerSyncTests {
@@ -15,7 +16,7 @@ struct ServerSyncTests {
     init() { FakeServer.reset() }
 
     func store(at url: URL? = nil) throws -> ModelContainer {
-        let schema = Schema([AthleteProfile.self, TrainingSession.self, PlannedExercise.self, SetRecord.self, ForecastDay.self, ExercisePreference.self])
+        let schema = Schema([AthleteProfile.self, TrainingSession.self, PlannedExercise.self, SetRecord.self, ForecastDay.self, ExercisePreference.self, ScheduleEditRecord.self])
         return try ModelContainer(for: schema, configurations: [url.map { ModelConfiguration(schema: schema, url: $0) } ?? ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
     }
 
@@ -255,4 +256,5 @@ struct ServerSyncTests {
         let filled = try #require(sessions.first { $0.id == id })
         #expect(filled.loggedSetCount == 1 && filled.healthWorkoutID == "watch" && filled.importKey != nil)
     }
+}
 }

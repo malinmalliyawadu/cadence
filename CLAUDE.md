@@ -7,7 +7,7 @@ and the weather, generates every strength session, and progresses load from reps
 ## Layout
 
 - `Packages/TrainingEngine` - pure Swift, Foundation only, all the maths. `swift test` runs
-  181 tests in under a second. Everything that decides what to train lives here, never in views.
+  193 tests in under a second. Everything that decides what to train lives here, never in views.
   - `Strength/Progression.swift` - RIR-driven load prescription (see below).
   - `Strength/WorkoutGenerator.swift` - six-slot session builder with focus, antagonist and balance slots, plus the
     movements the athlete always wants in an upper or lower session (Settings, In every session). A movement set to
@@ -42,6 +42,14 @@ and the weather, generates every strength session, and progresses load from reps
   - `Export/ServerSync.swift` - what to send to the athlete's own server: sessions whose fingerprint differs from the one
     the server accepted, the last 14 days beside them, always every record, split under the server's 10 MB. Also the
     address check (HTTPS only), what each answer means, and how long to wait between retries.
+  - `Planning/ScheduledSession.swift` - a session still to do, and its `version`: a fingerprint of what the athlete planned.
+    It leaves out what Cadence works out by itself (weights nobody asked for, a lift's minutes), so recovery trimming today
+    does not look like the athlete changing it.
+  - `Planning/ScheduleEdit.swift` - an edit that came through the athlete's server, and `ScheduleRules`, which decides whether
+    it goes ahead: not on a session started, finished or changed since that version, not on a past or unavailable day or an
+    unplanned week, and never putting in a movement set to Less often or Never, or on equipment turned off. Taking one out
+    is always fine. The server checks the same, but these rules are the ones that count.
+  - `Export/ScheduleExport.swift` - every session from today on, every movement with its settings, and what became of each edit.
   - `Import/WorkoutExportParser.swift` + `Exercises/ExerciseAliases.swift` - CSV import and name mapping.
 - `Cadence/` - the app. SwiftUI, SwiftData, Swift Charts, HealthKit, CoreLocation, MapKit (reverse geocoding). iOS 26+.
   - `Features/History/` - the History tab: finished sessions by month (filter by modality, search by movement), and every
@@ -79,6 +87,13 @@ and the weather, generates every strength session, and progresses load from reps
     in the Keychain (`ServerKey.swift`, after first unlock, this device only). A refused key stops it until there is
     another or Send now. Never log the key or training. Sessions are matched by `TrainingSession.id`, so nothing may
     give an existing session a new ID: an import that replaces a finished day keeps that day's. Deletions are not sent.
+    The schedule goes the same way to `schedule` beside that address, whole, after any save that changes it.
+  - `Services/ScheduleEditor.swift` - "Let Claude edit my schedule" (off by default). Edits are fetched from `edits` when
+    Cadence opens, when a session is opened (three seconds, then it holds still until its screen is left) and on the
+    background refresh. An edit, its `ScheduleEditRecord` and the session as it was are saved together, so one arriving twice
+    does nothing and undo is one tap (`Features/Workout/ClaudeEdits.swift`) until the athlete changes or starts the session.
+    A weight an edit asked for is `PlannedExercise.isWeightFixed`: recovery leaves it, any change of the athlete's clears it.
+    An edited session is replaced like any other when its week is planned again.
   - `Services/RestTimerService.swift` - logging a set starts the rest before the next one: a card on the session screen,
     a Live Activity (Lock Screen and Dynamic Island) and a "Rest over" notification, asked for on the first rest.
     Reads the activity back when the app comes to the front, since its +30 s and Skip buttons work in the background.
@@ -139,7 +154,7 @@ cd Packages/TrainingEngine && swift test
 ```
 
 `CadenceTests` runs in the app on a simulator (`xcodebuild ... -only-testing:CadenceTests test`): sending against a fake
-server, and session IDs through edits, imports and reopening the store.
+server, edits to the schedule, and session IDs through edits, imports and reopening the store.
 
 Sign ad hoc (`CODE_SIGN_IDENTITY="-"`), not `CODE_SIGNING_ALLOWED=NO`: the latter drops the
 HealthKit entitlement and Health access fails with "Missing com.apple.developer.healthkit entitlement".

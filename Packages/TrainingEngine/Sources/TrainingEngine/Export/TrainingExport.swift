@@ -241,7 +241,7 @@ public struct TrainingExport: Encodable, Sendable, Equatable {
         )
     }
 
-    private static func weightMeaning(for equipment: Equipment) -> String {
+    static func weightMeaning(for equipment: Equipment) -> String {
         switch equipment {
         case .dumbbell: "per hand"
         case .bodyweight: "added to bodyweight"

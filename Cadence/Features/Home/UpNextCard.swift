@@ -38,6 +38,7 @@ struct UpNextCard: View {
                         .font(.body2)
                         .foregroundStyle(Palette.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    ClaudeEditMark(session: session)
                 }
 
                 content

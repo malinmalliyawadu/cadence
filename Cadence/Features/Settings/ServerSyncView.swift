@@ -16,7 +16,10 @@ struct ServerSyncView: View {
             Group {
                 serverSection
                 sendingSection
-                if server.isOn { statusSection }
+                if server.isOn {
+                    claudeSection
+                    statusSection
+                }
                 if server.hasKey { removeSection }
             }
             .listRowBackground(Palette.surface)
@@ -69,7 +72,21 @@ struct ServerSyncView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Sends every finished session to this address: sets, effort, notes and records, with the heart rate and calories that came from Apple Health. Your whole history goes the first time, then new and changed sessions after you finish or import one.")
+                Text("Your plan from today on, your exercise settings and your notes on them go too, whenever they change.")
                 Text("With no signal it waits and goes later. Whoever runs the server has a copy. Deleting a session in Cadence does not delete it from the server.")
+            }
+            .formFooter()
+        }
+    }
+
+    private var claudeSection: some View {
+        Section {
+            Toggle("Let Claude edit my schedule", isOn: Binding(get: { server.letsClaudeEdit }, set: { server.setLetsClaudeEdit($0) }))
+                .disabled(server.scheduleProblem == .notSupported && !server.letsClaudeEdit)
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("For a server that connects to Claude. Claude can change, move, add or skip sessions you haven't started, and each one says what changed, why, and has an Undo.")
+                Text("It can't touch a finished or started session, your records or your settings, and it can't add an exercise you've set to Less often or Never. If you change a session first, yours stays.")
             }
             .formFooter()
         }
@@ -88,6 +105,7 @@ struct ServerSyncView: View {
             }
             .disabled(server.isPreparing || !server.isReady || hasChanges)
             LabeledContent("Last sent", value: server.lastSuccess?.formatted(date: .abbreviated, time: .shortened) ?? "Not yet")
+            LabeledContent("Schedule sent", value: scheduleSent)
         } footer: {
             Text(status).foregroundStyle(server.problem == nil ? Palette.inkSecondary : Palette.rose).formFooter()
         }
@@ -111,6 +129,11 @@ struct ServerSyncView: View {
         if server.isWaiting { return "Sending. With no signal, it goes when there is one." }
         guard let counts = server.lastCounts, server.lastSuccess != nil else { return "Nothing sent yet." }
         return "The server added \(counts.added), updated \(counts.updated) and already had \(counts.unchanged)."
+    }
+
+    private var scheduleSent: String {
+        if server.scheduleProblem == .notSupported { return "Not taken by this server" }
+        return server.scheduleSentAt?.formatted(date: .abbreviated, time: .shortened) ?? "Not yet"
     }
 
     private var hasChanges: Bool {

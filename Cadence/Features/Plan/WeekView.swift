@@ -155,6 +155,7 @@ struct DayCard: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(session.title).font(.rowTitle).foregroundStyle(Palette.ink)
                                     Text(detail(session)).font(.body2.monospacedDigit()).foregroundStyle(Palette.inkSecondary)
+                                    ClaudeEditMark(session: session)
                                 }
                                 Spacer(minLength: 0)
                                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.inkTertiary)

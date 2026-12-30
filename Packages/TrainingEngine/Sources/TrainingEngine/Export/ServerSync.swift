@@ -18,6 +18,16 @@ public enum ServerAddress {
         guard parts.user == nil, parts.password == nil, parts.fragment == nil else { return .failure(.invalid) }
         return .success(url)
     }
+
+    /// Where the same server takes something else: beside the address for finished training.
+    public static func beside(_ url: URL, _ name: String) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var path = parts.path.split(separator: "/").dropLast().map(String.init)
+        path.append(name)
+        parts.path = "/" + path.joined(separator: "/")
+        parts.query = nil
+        return parts.url ?? url
+    }
 }
 
 /// What the server has already accepted: a fingerprint of each session as it was sent, by ID. A session

@@ -218,6 +218,8 @@ final class PlannedExercise {
     /// Prescribed as a deload, so progression neither works from this session nor counts it toward
     /// the next stall. Kept in step with every re-prescription.
     var isDeload: Bool = false
+    /// The weight was asked for by name, in an edit from the athlete's server, so recovery leaves it alone.
+    var isWeightFixed: Bool = false
 
     init(prescription: ExercisePrescription, order: Int) {
         exerciseID = prescription.exercise.id

@@ -128,6 +128,7 @@ final class PlanCoordinator {
                 exercise.prescribedWeightKg = result.weightKg
                 exercise.rationale = result.rationale
                 exercise.isDeload = result.decision == .deload
+                exercise.isWeightFixed = false
                 exercise.warmUpsDone = 0
             }
             refreshMinutes(session, in: context)
@@ -193,8 +194,8 @@ final class PlanCoordinator {
 
     /// Re-prescribes today's strength session when recovery calls for different loads than it is
     /// prescribed at. Only before anything is logged, and only movements whose sets the athlete
-    /// has not planned by hand. Recovery is a today signal, so later sessions are left alone.
-    private func applyRecovery(in context: ModelContext) {
+    /// has not planned by hand and whose weight was not asked for. Recovery is a today signal, so later sessions are left alone.
+    func applyRecovery(in context: ModelContext) {
         let today = calendar.startOfDay(for: .now)
         guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) else { return }
         let strength = Modality.strength.rawValue
@@ -212,7 +213,7 @@ final class PlanCoordinator {
             let readiness = readiness(on: session.date, entries: entries)
             let factor = readiness.recovery?.loadMultiplier ?? 1
             guard session.recoveryFactor != factor else { continue }
-            for exercise in session.exercises where exercise.sets.isEmpty {
+            for exercise in session.exercises where exercise.sets.isEmpty && !exercise.isWeightFixed {
                 guard let movement = exercise.exercise?.configured(with: settings[exercise.exerciseID]) else { continue }
                 let result = Progression.nextLoad(for: movement, history: history, repRange: exercise.repRange, targetRIR: exercise.targetRIR,
                                                   readiness: readiness.loadMultiplier, readinessReason: readiness.cutReason, bodyweightKg: bodyweight)
@@ -453,7 +454,7 @@ final class PlanCoordinator {
     }
 
     /// Plans a session of the choice's modality as that choice, at its default length.
-    private func fill(_ session: TrainingSession, with choice: SessionChoice, in context: ModelContext) {
+    func fill(_ session: TrainingSession, with choice: SessionChoice, in context: ModelContext) {
         switch choice {
         case .lift(let focus):
             generateLift(session, focus: focus, in: context)
@@ -633,6 +634,13 @@ final class PlanCoordinator {
     /// Puts `replacement` in this slot, keeping the scheme unless it has its own, and prescribing its
     /// load from its own history.
     func swap(_ exercise: PlannedExercise, to replacement: Exercise, in context: ModelContext) {
+        replace(exercise, with: replacement, in: context)
+        refreshMinutes(exercise.session, in: context)
+        try? context.save()
+    }
+
+    /// The swap itself, for a caller with more to change before it saves.
+    func replace(_ exercise: PlannedExercise, with replacement: Exercise, in context: ModelContext) {
         let replacement = replacement.configured(with: preference(for: replacement.id, in: context)?.settings)
         let slot = slotScheme(of: exercise, in: context)
         let result = prescription(for: replacement, slot: slot, history: history(in: context), readiness: readiness(for: exercise, in: context), bodyweightKg: profile(in: context).bodyweightKg)
@@ -642,11 +650,10 @@ final class PlanCoordinator {
         exercise.prescribedWeightKg = result.load.weightKg
         exercise.rationale = result.load.rationale
         exercise.isDeload = result.load.decision == .deload
+        exercise.isWeightFixed = false
         exercise.warmUpsDone = 0
         for set in exercise.sets { context.delete(set) }
         exercise.sets = []
-        refreshMinutes(exercise.session, in: context)
-        try? context.save()
     }
 
     // MARK: Set plan
@@ -718,6 +725,7 @@ final class PlanCoordinator {
         exercise.targetSets = preset.sets
         exercise.repLower = preset.reps.lowerBound
         exercise.repUpper = preset.reps.upperBound
+        exercise.isWeightFixed = false
         for set in exercise.sets { context.delete(set) }
         exercise.sets = []
         refreshMinutes(exercise.session, in: context)
@@ -737,7 +745,7 @@ final class PlanCoordinator {
 
     /// Re-estimates a strength session's length after its sets or reps change, on the same model
     /// the generator uses, so the duration and the planned load stay honest.
-    private func refreshMinutes(_ session: TrainingSession?, in context: ModelContext) {
+    func refreshMinutes(_ session: TrainingSession?, in context: ModelContext) {
         guard let session, session.modality == .strength else { return }
         let settings = exerciseSettings(in: context)
         let work = session.exercises.compactMap { planned in

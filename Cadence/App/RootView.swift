@@ -31,18 +31,23 @@ struct RootView: View {
             live.attach(context: context, coordinator: coordinator)
             _ = coordinator.profile(in: context)
             await importFromLaunchArguments()
+            Task {
+                // Health first, so a session it finishes is out of reach of any edit.
+                await health.syncIfDue(in: context, coordinator: coordinator)
+                server.catchUp()
+                await server.fetchEdits()
+            }
             await coordinator.refreshForecast(in: context)
-            await health.syncIfDue(in: context, coordinator: coordinator)
-            server.catchUp()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { server.scheduleRefresh() }
             guard phase == .active else { return }
             rest.sync()
             Task {
-                // Health first, so what it brings goes too.
+                // Health first, so what it brings goes too, and a session it finishes is out of reach of any edit.
                 if health.isEnabled { await health.syncIfDue(in: context, coordinator: coordinator) }
                 server.catchUp()
+                await server.fetchEdits()
             }
         }
     }

@@ -13,6 +13,10 @@ import UIKit
 /// carries on with when the phone is locked or Cadence is gone, and holds until there is a signal.
 /// What to send is worked out against what the server has accepted (`ServerSync`), so anything missed
 /// goes with the next send. Nothing here logs the key or the training.
+///
+/// The schedule and exercise settings go the same way, whole, whenever a save changes them (`ScheduleEditor`
+/// makes them up). If the athlete lets Claude edit the schedule, edits are fetched when Cadence opens, when a
+/// session is opened and on the background refresh, and what became of them goes with the next schedule.
 @MainActor
 @Observable
 final class ServerSyncService {
@@ -47,6 +51,13 @@ final class ServerSyncService {
     private struct Upload: Codable {
         var fingerprints: [String: String]
         var failures = 0
+        /// Set when it holds the schedule rather than finished training.
+        var schedule: SentSchedule?
+    }
+
+    private struct SentSchedule: Codable {
+        var fingerprint: String
+        var results: [ScheduleExport.Result]
     }
 
     /// Everything but the key, kept between launches.
@@ -59,6 +70,20 @@ final class ServerSyncService {
         var lastCounts: ServerReply.Counts?
         var problem: Problem?
         var lastAttempt: Date?
+        // Optional, since a phone that set this up before the schedule was sent has none of them.
+        var letsClaudeEdit: Bool?
+        var scheduleAccepted: String?
+        var scheduleSentAt: Date?
+        /// When the latest schedule was written, so each is later than the one before whatever the clock does.
+        var scheduleWrittenAt: Date?
+        var scheduleProblem: ScheduleProblem?
+        var scheduleRefusedAt: Date?
+    }
+
+    enum ScheduleProblem: String, Codable {
+        /// The server has nowhere to put it.
+        case notSupported
+        case failed
     }
 
     private var saved: Saved
@@ -72,6 +97,10 @@ final class ServerSyncService {
     var problem: Problem? { saved.problem }
     /// Handed to iOS and not answered yet, which with no signal can be a while.
     var isWaiting: Bool { !saved.uploads.isEmpty }
+    /// Whether edits from the server are fetched and made. Off until the athlete turns it on.
+    var letsClaudeEdit: Bool { saved.letsClaudeEdit ?? false }
+    var scheduleSentAt: Date? { saved.scheduleSentAt }
+    var scheduleProblem: ScheduleProblem? { saved.scheduleProblem }
     var isReady: Bool { hasKey && (try? ServerAddress.parse(saved.address).get()) != nil }
 
     @ObservationIgnored private let container: ModelContainer
@@ -85,11 +114,22 @@ final class ServerSyncService {
     @ObservationIgnored private var askedAgain = false
     @ObservationIgnored private var askedToForce = false
     @ObservationIgnored private var eventsDelivered: (() -> Void)?
+    /// Nil only in tests of finished training alone.
+    @ObservationIgnored let schedule: ScheduleEditor?
+    /// For edits, which are only worth having while Cadence is running to make them.
+    @ObservationIgnored private let fetcher: URLSession
+    @ObservationIgnored private var fetching: Task<Void, Never>?
+    @ObservationIgnored private var pendingSchedule: Task<Void, Never>?
+    @ObservationIgnored private var onScreen: Set<UUID> = []
+    @ObservationIgnored private var saves: (any NSObjectProtocol)?
 
     init(container: ModelContainer, calendar: Calendar = .current, folder: URL = .applicationSupportDirectory.appending(path: "ServerSync", directoryHint: .isDirectory),
          key: ServerKey = ServerKey(), configuration: URLSessionConfiguration = ServerSyncService.backgroundConfiguration,
-         retryDelay: @escaping (Int) -> TimeInterval = ServerSync.retryDelay(afterFailures:)) {
+         fetchConfiguration: URLSessionConfiguration = ServerSyncService.fetchConfiguration,
+         schedule: ScheduleEditor? = nil, retryDelay: @escaping (Int) -> TimeInterval = ServerSync.retryDelay(afterFailures:)) {
         self.container = container
+        self.schedule = schedule
+        fetcher = URLSession(configuration: fetchConfiguration)
         self.calendar = calendar
         self.folder = folder
         self.key = key
@@ -99,6 +139,19 @@ final class ServerSyncService {
         // The delegate runs on the main queue, so answers are handled in order beside everything else here.
         session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: .main)
         receiver.service = self
+        guard schedule != nil else { return }
+        // Every change to the plan or a setting ends in a save, so none can be forgotten.
+        saves = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: container.mainContext, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.requestSchedule() }
+        }
+    }
+
+    static var fetchConfiguration: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 20
+        configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
+        return configuration
     }
 
     static var backgroundConfiguration: URLSessionConfiguration {
@@ -127,13 +180,17 @@ final class ServerSyncService {
             saved.sent = SentSessions()
             saved.lastSuccess = nil
             saved.lastCounts = nil
+            saved.scheduleAccepted = nil
+            saved.scheduleSentAt = nil
         }
         saved.problem = nil
+        saved.scheduleProblem = nil
         // Anything on its way carries the old address or key.
         cancelUploads()
         store()
         // Even with nothing new, so a new key or address is tried straight away.
         send(force: true)
+        sendSchedule(force: true)
     }
 
     func setOn(_ on: Bool) {
@@ -143,9 +200,12 @@ final class ServerSyncService {
         if on {
             store()
             send(force: true)
+            sendSchedule(force: true)
             scheduleRefresh()
         } else {
             pending?.cancel()
+            pendingSchedule?.cancel()
+            pendingSchedule = nil
             cancelUploads()
             store()
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
@@ -168,11 +228,18 @@ final class ServerSyncService {
     func sendNow() {
         if saved.problem == .keyRefused { saved.problem = nil }
         send(force: true)
+        sendSchedule(force: true)
     }
 
     /// When Cadence opens. It comes to the front between every set, so a server that is down or up to
     /// date is not asked each time.
     func catchUp() {
+        Task {
+            // One iOS lost track of would otherwise look as if it were still on its way.
+            let live = Set(await session.allTasks.compactMap(\.taskDescription))
+            for (id, upload) in saved.uploads where upload.schedule != nil && !live.contains(id) { remove(id) }
+            requestSchedule()
+        }
         if let last = saved.lastAttempt, abs(last.timeIntervalSinceNow) < 5 * 60 { return }
         send()
     }
@@ -181,6 +248,8 @@ final class ServerSyncService {
     func refresh() async {
         scheduleRefresh()
         send()
+        await fetchEdits()
+        sendSchedule()
         await pending?.value
     }
 
@@ -237,14 +306,14 @@ final class ServerSyncService {
             // Turned off, or pointed somewhere else, meanwhile.
             guard !Task.isCancelled, isOn, saved.address == url.absoluteString else { return discard(ready) }
             saved.lastAttempt = .now
-            let onTheWay = saved.uploads.filter { live.contains($0.key) }
+            let onTheWay = saved.uploads.filter { live.contains($0.key) && $0.value.schedule == nil }
             // The same training is already waiting for a signal, and has not failed: leave it be.
             if !force, !onTheWay.isEmpty, onTheWay.values.allSatisfy({ $0.failures == 0 }),
                ready.allSatisfy({ batch in batch.fingerprints.allSatisfy { id, print in onTheWay.values.contains { $0.fingerprints[id] == print } } }) {
                 discard(ready)
                 return store()
             }
-            cancelUploads()
+            cancelUploads { $0.schedule == nil }
             if ready.isEmpty { saved.problem = nil }
             for batch in ready { saved.uploads[batch.id] = Upload(fingerprints: batch.fingerprints) }
             store()
@@ -292,13 +361,14 @@ final class ServerSyncService {
 
     fileprivate func finished(_ id: String, status: Int?, body: Data, error: URLError?) {
         // One that was replaced or cancelled is no longer listed, and its answer does not matter.
-        guard var upload = saved.uploads[id] else { return }
+        guard let upload = saved.uploads[id] else { return }
         // Quitting Cadence from the app switcher makes iOS drop what was waiting. That is not the server's doing.
         if error?.code == .cancelled {
             remove(id)
             store()
-            return requestSend()
+            return upload.schedule == nil ? requestSend() : requestSchedule()
         }
+        if let sent = upload.schedule { return finished(id, sent, upload, status: status, body: body, error: error) }
         let retry: Bool
         // A refused key can come with an error too: the server answers without waiting for the rest of the file.
         if let status, error == nil || ServerReply(status: status, body: body) == .keyRefused {
@@ -323,15 +393,146 @@ final class ServerSyncService {
             retry = true
         }
         // A rejected send would only be rejected again. It goes with the next change, or when Cadence next opens.
-        guard retry, isOn, let url = try? ServerAddress.parse(saved.address).get(), let secret = key.read(),
-              FileManager.default.fileExists(atPath: Self.file(id, in: folder).path) else {
-            remove(id)
-            return store()
-        }
+        retry ? tryAgain(id) : give(up: id)
+    }
+
+    private func give(up id: String) {
+        remove(id)
+        store()
+    }
+
+    private func tryAgain(_ id: String) {
+        guard isOn, var upload = saved.uploads[id], let url = try? ServerAddress.parse(saved.address).get(), let secret = key.read(),
+              FileManager.default.fileExists(atPath: Self.file(id, in: folder).path) else { return give(up: id) }
         upload.failures += 1
         saved.uploads[id] = upload
         store()
-        start(id, to: url, key: secret, after: retryDelay(upload.failures))
+        start(id, to: upload.schedule == nil ? url : ServerAddress.beside(url, "schedule"), key: secret, after: retryDelay(upload.failures))
+    }
+
+    // MARK: The schedule
+
+    /// Lets Claude edit the schedule, or stops it. The server hears at once, and drops what it was holding when it is off.
+    func setLetsClaudeEdit(_ on: Bool) {
+        guard on != letsClaudeEdit else { return }
+        saved.letsClaudeEdit = on
+        store()
+        sendSchedule(force: true)
+    }
+
+    /// Asked for after every save. Several close together, a week being planned, go as one.
+    func requestSchedule() {
+        guard schedule != nil, isOn, pendingSchedule == nil else { return }
+        let time = BackgroundTime()
+        pendingSchedule = Task {
+            try? await Task.sleep(for: .seconds(1))
+            time.end()
+            guard !Task.isCancelled else { return }
+            pendingSchedule = nil
+            sendSchedule()
+        }
+    }
+
+    /// Hands the whole schedule to iOS, unless the server has this one or it is already on its way.
+    private func sendSchedule(force: Bool = false) {
+        guard let schedule, isOn, saved.problem != .keyRefused, let url = try? ServerAddress.parse(saved.address).get(), let secret = key.read() else { return }
+        // A server with nowhere to put it is asked again tomorrow.
+        if !force, saved.scheduleProblem == .notSupported, let refused = saved.scheduleRefusedAt, abs(refused.timeIntervalSinceNow) < 24 * 60 * 60 { return }
+        do {
+            let now = max(Date.now, (saved.scheduleWrittenAt ?? .distantPast).addingTimeInterval(0.001))
+            var export = schedule.export(editing: letsClaudeEdit)
+            export.sentAt = ScheduleExport.moment(now)
+            let sent = SentSchedule(fingerprint: try export.fingerprint(), results: export.results)
+            let isOnTheWay = saved.uploads.values.contains { $0.failures == 0 && $0.schedule?.fingerprint == sent.fingerprint && $0.schedule?.results == sent.results }
+            guard force || !((sent.fingerprint == saved.scheduleAccepted && sent.results.isEmpty && !saved.uploads.values.contains { $0.schedule != nil }) || isOnTheWay) else { return }
+            try Self.makeFolder(folder)
+            let id = UUID().uuidString
+            try export.json().write(to: Self.file(id, in: folder), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            cancelUploads { $0.schedule != nil }
+            saved.scheduleWrittenAt = now
+            saved.uploads[id] = Upload(fingerprints: [:], schedule: sent)
+            store()
+            start(id, to: ServerAddress.beside(url, "schedule"), key: secret)
+        } catch {
+            saved.scheduleProblem = .failed
+            store()
+        }
+    }
+
+    private func finished(_ id: String, _ sent: SentSchedule, _ upload: Upload, status: Int?, body: Data, error: URLError?) {
+        guard let status, error == nil || status == 401 || status == 403 else {
+            saved.scheduleProblem = .failed
+            return tryAgain(id)
+        }
+        switch ScheduleReply(status: status, body: body) {
+        case .accepted:
+            saved.scheduleAccepted = sent.fingerprint
+            saved.scheduleSentAt = .now
+            saved.scheduleProblem = nil
+            give(up: id)
+            if !sent.results.isEmpty { schedule?.markReported(sent.results) }
+        case .keyRefused:
+            saved.problem = .keyRefused
+            cancelUploads()
+            store()
+        case .tryLater:
+            saved.scheduleProblem = .failed
+            tryAgain(id)
+        case .notSupported:
+            saved.scheduleProblem = .notSupported
+            saved.scheduleRefusedAt = .now
+            give(up: id)
+        case .rejected:
+            saved.scheduleProblem = .failed
+            give(up: id)
+        }
+    }
+
+    // MARK: Edits
+
+    /// Fetches the edits the server is holding and makes the ones that can be made. Failing is fine: they stay on
+    /// the server, and Cadence asks again next time.
+    func fetchEdits() async {
+        if let fetching { return await fetching.value }
+        guard let schedule, isOn, letsClaudeEdit, saved.problem != .keyRefused, let url = try? ServerAddress.parse(saved.address).get(), let secret = key.read() else { return }
+        let task = Task {
+            var request = URLRequest(url: ServerAddress.beside(url, "edits"))
+            request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+            guard let (data, response) = try? await fetcher.data(for: request), let status = (response as? HTTPURLResponse)?.statusCode else { return }
+            if status == 401 || status == 403 {
+                saved.problem = .keyRefused
+                cancelUploads()
+                return store()
+            }
+            // Turned off, or pointed somewhere else, meanwhile.
+            guard status == 200, isOn, letsClaudeEdit, saved.address == url.absoluteString, let waiting = ScheduleEdit.waiting(in: data) else { return }
+            if schedule.apply(waiting) { sendSchedule() }
+        }
+        fetching = task
+        await task.value
+        fetching = nil
+    }
+
+    /// A session came on screen: a last look for edits to it, for three seconds at most. Nothing waits, and
+    /// after that, or once the athlete touches it, it does not change until they leave.
+    func opened(_ session: TrainingSession) async {
+        guard let schedule, session.status == .planned else { return }
+        let id = session.id
+        Task {
+            await fetchEdits()
+            if onScreen.contains(id) { schedule.hold(id) }
+        }
+        onScreen.insert(id)
+        try? await Task.sleep(for: .seconds(3))
+        if onScreen.contains(id) { schedule.hold(id) }
+    }
+
+    func touched(_ session: TrainingSession) { schedule?.hold(session.id) }
+
+    func closed(_ session: TrainingSession) {
+        onScreen.remove(session.id)
+        schedule?.release(session.id)
+        if schedule?.hasDeferred == true { Task { await fetchEdits() } }
     }
 
     /// iOS started Cadence to hear how a send went. The answers follow, then `finishedEvents`.
@@ -344,8 +545,8 @@ final class ServerSyncService {
 
     // MARK: Files
 
-    private func cancelUploads() {
-        let ids = Set(saved.uploads.keys)
+    private func cancelUploads(where matches: (Upload) -> Bool = { _ in true }) {
+        let ids = Set(saved.uploads.filter { matches($0.value) }.keys)
         guard !ids.isEmpty else { return }
         for id in ids { remove(id) }
         let session = session

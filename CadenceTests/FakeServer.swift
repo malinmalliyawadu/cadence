@@ -17,7 +17,17 @@ final class FakeServer: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var _requests: [Received] = []
     nonisolated(unsafe) private static var _stored: [String: Data] = [:]
 
-    static func reset() { lock.withLock { _key = "right-key"; _behaviour = .working; _requests = []; _stored = [:] } }
+    nonisolated(unsafe) private static var _schedules: [[String: Any]] = []
+    nonisolated(unsafe) private static var _edits: [String] = []
+    nonisolated(unsafe) private static var _fetches = 0
+    nonisolated(unsafe) private static var _takesSchedules = true
+    /// Every schedule taken, oldest first.
+    static var schedules: [[String: Any]] { lock.withLock { _schedules } }
+    static var fetches: Int { lock.withLock { _fetches } }
+    static func hold(_ edits: [String]) { lock.withLock { _edits = edits } }
+    static func refuseSchedules() { lock.withLock { _takesSchedules = false } }
+
+    static func reset() { lock.withLock { _schedules = []; _edits = []; _fetches = 0; _takesSchedules = true; _key = "right-key"; _behaviour = .working; _requests = []; _stored = [:] } }
     static func become(_ behaviour: Behaviour) { lock.withLock { _behaviour = behaviour } }
     static var requests: [Received] { lock.withLock { _requests } }
     static var stored: [String: Data] { lock.withLock { _stored } }
@@ -36,7 +46,8 @@ final class FakeServer: URLProtocol, @unchecked Sendable {
         let body = request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data()
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
         let sessions = json?["sessions"] as? [[String: Any]] ?? []
-        let answer: (Int, Data)? = Self.lock.withLock {
+        let name = request.url?.lastPathComponent ?? ""
+        let answer: (Int, Data)? = name == "schedule" || name == "edits" ? Self.lock.withLock { Self.plan(name, request, json) } : Self.lock.withLock {
             let byID = Dictionary(sessions.compactMap { session in (session["id"] as? String).map { ($0, session) } }) { first, _ in first }
             Self._requests.append(Received(authorization: request.value(forHTTPHeaderField: "Authorization"), sessions: byID, movements: json?["movements"] as? [[String: Any]] ?? []))
             switch Self._behaviour {
@@ -62,6 +73,23 @@ final class FakeServer: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    /// The schedule's two addresses. Called with the lock held.
+    private static func plan(_ name: String, _ request: URLRequest, _ json: [String: Any]?) -> (Int, Data)? {
+        if name == "edits" { _fetches += 1 }
+        switch _behaviour {
+        case .offline: return nil
+        case .broken(let status): return (status, Data())
+        case .wrongSite: return (200, Data("<html>Welcome</html>".utf8))
+        case .working: break
+        }
+        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer \(_key)" else { return (401, Data()) }
+        guard _takesSchedules else { return (404, Data()) }
+        if name == "edits" { return (200, Data(#"{"edits":[\#(_edits.joined(separator: ","))]}"#.utf8)) }
+        guard request.httpMethod == "POST", let json else { return (400, Data()) }
+        _schedules.append(json)
+        return (200, Data(#"{"stored":true,"sessions":0,"results":0}"#.utf8))
     }
 
     private static func read(_ stream: InputStream) -> Data {
