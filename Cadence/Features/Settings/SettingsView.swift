@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(\.modelContext) private var context
     @Environment(PlanCoordinator.self) private var coordinator
     @Environment(HealthKitService.self) private var health
+    @Environment(ServerSyncService.self) private var server
     @Environment(\.dismiss) private var dismiss
     @Query private var profiles: [AthleteProfile]
     @Query private var preferences: [ExercisePreference]
@@ -289,10 +290,17 @@ struct SettingsView: View {
                     NavigationLink { ShareTrainingView() } label: {
                         Label("Share training data", systemImage: "square.and.arrow.up")
                     }
+                    NavigationLink { ServerSyncView() } label: {
+                        LabeledContent {
+                            Text(server.isOn ? "On" : "Off")
+                        } label: {
+                            Label("Send to my server", systemImage: "arrow.up.to.line")
+                        }
+                    }
                 } header: {
                     Text("Export").formHeader()
                 } footer: {
-                    Text("Makes a file of your sessions, records and bodyweight to share with a coach or an assistant like Claude.").formFooter()
+                    Text("Makes a file of your sessions, records and bodyweight to share with a coach or an assistant like Claude. If you run a server of your own, Cadence can send your sessions and records there as you train.").formFooter()
                 }
 
                 Section {

@@ -73,7 +73,7 @@ struct ShareTrainingView: View {
         if let file, file.sessions == 0 {
             return range == .everything ? "Nothing to share yet. Finish a session first." : "No finished sessions in this range. Go further back."
         }
-        var lines = ["Includes every set, effort, notes and your all-time records, with bodyweight, heart rate and calories from Apple Health. It leaves your iPhone only when you share it, and then whoever you share it with has a copy."]
+        var lines = ["Includes every set, effort, notes and your all-time records, with bodyweight, heart rate and calories from Apple Health. This file leaves your iPhone only when you share it, and then whoever you share it with has a copy."]
         if file?.bodyweightFailed == true { lines.append("Apple Health could not be read, so your bodyweight history is not in it.") }
         return lines.joined(separator: " ")
     }

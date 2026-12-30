@@ -7,6 +7,7 @@ struct RootView: View {
     @Environment(HealthKitService.self) private var health
     @Environment(RestTimerService.self) private var rest
     @Environment(LiveWorkoutService.self) private var live
+    @Environment(ServerSyncService.self) private var server
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: Tab = .home
 
@@ -32,12 +33,17 @@ struct RootView: View {
             await importFromLaunchArguments()
             await coordinator.refreshForecast(in: context)
             await health.syncIfDue(in: context, coordinator: coordinator)
+            server.catchUp()
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background { server.scheduleRefresh() }
             guard phase == .active else { return }
             rest.sync()
-            guard health.isEnabled else { return }
-            Task { await health.syncIfDue(in: context, coordinator: coordinator) }
+            Task {
+                // Health first, so what it brings goes too.
+                if health.isEnabled { await health.syncIfDue(in: context, coordinator: coordinator) }
+                server.catchUp()
+            }
         }
     }
 

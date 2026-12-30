@@ -22,6 +22,8 @@ final class PlanCoordinator {
 
     let forecastProvider: any ForecastProviding
     var calendar: Calendar
+    /// Called when finished training may have changed: a session done, an import, a Health sync. It must return at once.
+    @ObservationIgnored var onTrainingChange: () -> Void = {}
 
     init(forecastProvider: any ForecastProviding = Forecasts.standard, calendar: Calendar = .current) {
         var calendar = calendar
@@ -400,6 +402,7 @@ final class PlanCoordinator {
             }
         }
         try? context.save()
+        onTrainingChange()
     }
 
     /// Where the effort question starts for a strength session: the RPE its reps in reserve imply.

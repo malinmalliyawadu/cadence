@@ -2,6 +2,8 @@ import Foundation
 
 /// One finished session as the export reads it.
 public struct ExportSession: Sendable, Hashable {
+    /// The stored session's own ID, which never changes, so a reader can tell an edited session from a new one.
+    public var id: UUID
     public var date: Date
     public var modality: Modality
     /// What the app calls it: "Upper body", "Long run", "Hot yoga".
@@ -19,9 +21,10 @@ public struct ExportSession: Sendable, Hashable {
     /// The movements lifted, in the order they were done.
     public var lifts: [ExerciseHistoryEntry]
 
-    public init(date: Date, modality: Modality, title: String, focus: FocusArea? = nil, minutes: Double, effort: Double? = nil, notes: String = "",
+    public init(id: UUID, date: Date, modality: Modality, title: String, focus: FocusArea? = nil, minutes: Double, effort: Double? = nil, notes: String = "",
                 distanceKm: Double? = nil, averageHeartRate: Double? = nil, activeKilocalories: Double? = nil, isImported: Bool = false,
                 lifts: [ExerciseHistoryEntry] = []) {
+        self.id = id
         self.date = date
         self.modality = modality
         self.title = title
@@ -80,6 +83,8 @@ public struct TrainingExport: Encodable, Sendable, Equatable {
     }
 
     public struct Session: Encodable, Sendable, Equatable {
+        /// The same in every export, however the session is edited.
+        public let id: String
         public let date: String
         public let type: String
         public let title: String
@@ -117,13 +122,13 @@ public struct TrainingExport: Encodable, Sendable, Equatable {
     public let source = "Cadence"
     public let exportedAt: String
     /// The first day covered, or `nil` for everything.
-    public let from: String?
+    public private(set) var from: String?
     public let to: String
     public let notes: [String]
     public let bodyweight: [Bodyweight]
     public let movements: [Movement]
     /// Oldest first.
-    public let sessions: [Session]
+    public private(set) var sessions: [Session]
 
     /// `sessions` is the whole history, since records are all-time; `since` narrows only the sessions
     /// and bodyweight readings written out. `bodyweightKg` is today's, which estimates for bodyweight
@@ -154,13 +159,23 @@ public struct TrainingExport: Encodable, Sendable, Equatable {
         sessions = ordered.filter { session in since.map { session.date >= $0 } ?? true }.map { Self.session($0, day: day) }
     }
 
-    public func json() throws -> Data {
+    public func json() throws -> Data { try Self.encoder.encode(self) }
+
+    /// The same export with only some of its sessions, oldest first. Records stay whole.
+    func keeping(_ kept: [Session]) -> TrainingExport {
+        var export = self
+        export.sessions = kept
+        export.from = kept.first?.date ?? to
+        return export
+    }
+
+    static var encoder: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         // Sorted so the same training always writes the same file. Not indented: whoever reads a
         // year of sets pays for every space.
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(self)
+        return encoder
     }
 
     // MARK: Pieces
@@ -209,6 +224,7 @@ public struct TrainingExport: Encodable, Sendable, Equatable {
         }
         let pace = session.distanceKm.flatMap { $0 > 0 ? Int((session.minutes * 60 / $0).rounded()) : nil }
         return Session(
+            id: session.id.uuidString,
             date: day(session.date),
             type: session.modality.rawValue,
             title: session.title,
@@ -235,7 +251,7 @@ public struct TrainingExport: Encodable, Sendable, Equatable {
 
     private static func notes(bodyweightKg: Double) -> [String] {
         [
-            "Finished sessions only. A key that is missing was not recorded.",
+            "Finished sessions only. A key that is missing was not recorded. A session keeps its id in every export, even after it is edited.",
             "All weights are kilograms. Each movement's weight_means says what its weight counts: dumbbells are per hand, and bodyweight movements show only the load added, so 0 is bodyweight alone.",
             "Sets are working sets in the order done. Warm-ups are not logged.",
             "rir is reps in reserve, asked only on a movement's last set.",

@@ -46,7 +46,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Cadence uses your location to fetch the week's forecast so runs land on the best days."
-        INFOPLIST_KEY_NSHealthShareUsageDescription: "Cadence reads your runs, yoga classes and strength workouts from Apple Health, including duration, distance, effort, heart rate and active energy, so they count toward your training load and set your run pace and heart-rate zones. Heart-rate variability, resting heart rate and sleep tell it how recovered you are, so a day you are run down gets lighter lifts."
+        INFOPLIST_KEY_NSHealthShareUsageDescription: "Cadence reads your runs, yoga classes and strength workouts from Apple Health, including duration, distance, effort, heart rate and active energy, so they count toward your training load and set your run pace and heart-rate zones. Heart-rate variability, resting heart rate and sleep tell it how recovered you are, so a day you are run down gets lighter lifts. If you set up your own server in Cadence's settings, your sessions are sent there with the effort, heart rate and active energy read from Apple Health."
         INFOPLIST_KEY_NSHealthUpdateUsageDescription: "Cadence saves each strength session you finish to Apple Health as a workout with the effort you rate, so it shows in Fitness and counts toward your rings. Without Cadence on your watch, it adds an estimate of the active energy."
         CODE_SIGN_ENTITLEMENTS: Cadence/Cadence.entitlements
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
@@ -113,6 +113,18 @@ targets:
         CODE_SIGN_ENTITLEMENTS: CadenceWatch/CadenceWatch.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_EMIT_LOC_STRINGS: YES
+  CadenceTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CadenceTests
+    dependencies:
+      - target: Cadence
+      - package: TrainingEngine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: nz.malin.cadence.fitness.tests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   Cadence:
     build:
@@ -123,4 +135,5 @@ schemes:
     test:
       config: Debug
       targets:
+        - CadenceTests
         - package: TrainingEngine/TrainingEngineTests

@@ -20,7 +20,7 @@ struct TrainingExportTests {
     }
 
     func lift(on date: Date, imported: Bool = false, _ entries: [ExerciseHistoryEntry]) -> ExportSession {
-        ExportSession(date: date, modality: .strength, title: "Upper body", focus: .chest, minutes: 60, effort: 7, isImported: imported, lifts: entries)
+        ExportSession(id: UUID(), date: date, modality: .strength, title: "Upper body", focus: .chest, minutes: 60, effort: 7, isImported: imported, lifts: entries)
     }
 
     func export(_ sessions: [ExportSession], bodyweight: [BodyweightReading] = [], since: Date? = nil) -> TrainingExport {
@@ -46,6 +46,19 @@ struct TrainingExportTests {
         #expect(written.targetRir == 2)
         #expect(written.deload == true)
         #expect(written.sets == [.init(weightKg: 81.25, reps: 8, rir: nil), .init(weightKg: 81.25, reps: 6, rir: 1)])
+    }
+
+    @Test("A session's ID is written, and an edit does not change it")
+    func stableID() throws {
+        let day = date(12, 20), id = UUID()
+        var session = ExportSession(id: id, date: day, modality: .strength, title: "Upper body", minutes: 60, lifts: [entry("bb-bench", on: day, [PerformedSet(weightKg: 80, reps: 8)])])
+        let before = try #require(export([session]).sessions.first)
+        session.minutes = 70
+        session.date = date(12, 19)
+        let after = try #require(export([session]).sessions.first)
+        #expect(before.id == id.uuidString && after.id == id.uuidString)
+        #expect(before != after)
+        #expect(String(decoding: try export([session]).json(), as: UTF8.self).contains("\"id\":\"\(id.uuidString)\""))
     }
 
     @Test("An imported lift does not claim a target it never had")
@@ -110,7 +123,7 @@ struct TrainingExportTests {
 
     @Test("Runs carry distance, pace and heart rate, and no exercises")
     func run() throws {
-        let run = ExportSession(date: date(12, 21), modality: .running, title: "Easy run", minutes: 30, effort: 4, notes: "Windy", distanceKm: 5, averageHeartRate: 141.6, activeKilocalories: 320.2)
+        let run = ExportSession(id: UUID(), date: date(12, 21), modality: .running, title: "Easy run", minutes: 30, effort: 4, notes: "Windy", distanceKm: 5, averageHeartRate: 141.6, activeKilocalories: 320.2)
         let written = try #require(export([run]).sessions.first)
         #expect(written.paceSecondsPerKm == 360)
         #expect(written.averageHeartRateBpm == 142)
