@@ -241,6 +241,8 @@ final class HealthKitService {
     func record(_ session: TrainingSession, in context: ModelContext, coordinator: PlanCoordinator) async {
         guard isEnabled, session.modality == .strength, session.status == .completed,
               store.authorizationStatus(for: workoutType) == .sharingAuthorized else { return }
+        // The watch's workout brings its minutes, heart rate and energy with it.
+        defer { coordinator.onTrainingChange() }
         let calendar = coordinator.calendar
         do {
             if let id = session.healthWorkoutID, let linked = try await storedWorkout(id: id) {
@@ -426,6 +428,7 @@ final class HealthKitService {
         isSyncing = true
         let summary = await reconcile(days: days, in: context, coordinator: coordinator)
         isSyncing = false
+        if summary.created + summary.updated + summary.completed > 0 { coordinator.onTrainingChange() }
         let waiters = waiting
         waiting = []
         for waiter in waiters { waiter.resume(returning: summary) }

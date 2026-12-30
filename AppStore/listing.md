@@ -25,7 +25,9 @@ case, no em dashes, words that say what happens.
 
 - Privacy policy URL: https://malinmalliyawadu.github.io/cadence-site/privacy.html
 - Data collection: **Data not collected.** Training data and Health data leave the device only in a
-  file the athlete shares from Settings, which the developer never receives.
+  file the athlete shares from Settings, or to a server the athlete runs and enters in Settings, Send
+  to my server (off by default, no address built in). The developer receives neither, and has no
+  access to an athlete's server.
   Forecast coordinates go from the device to Apple Weather, which is Apple's service and not
   collection by the developer.
 
@@ -62,7 +64,7 @@ WORKS WITH APPLE HEALTH
 Runs and classes recorded on Apple Watch log themselves, with your Workout Effort Score. Finished strength sessions save to Health and count toward your rings.
 
 PRIVATE BY DESIGN
-No account, no tracking, no analytics. Your training stays on your iPhone.
+No account, no tracking, no analytics. Your training stays on your iPhone unless you choose to share it. If you run a server of your own, Cadence can send your sessions, plan and exercise settings there, and let Claude suggest changes to your plan through it. Both are off until you set them up.
 
 ### What's new
 
@@ -75,6 +77,11 @@ the session at the top and log sets. Apple Health is optional: connect it in Set
 Home), Apple Health. On a device with no workouts in Health the planner still runs from defaults.
 The forecast uses Apple Weather; the location defaults to Wellington, New Zealand until "Use my
 location" is tapped in Settings.
+Settings, Send to my server is optional and off by default. It is for people who run their own server:
+they enter its https address and key, and Cadence sends their finished sessions there, including heart
+rate and active energy read from Apple Health, with their plan and exercise settings, as the screen says
+before it is turned on. A second switch, also off, lets edits to the plan come back from that server. No address
+is built in, and the developer receives nothing. The background fetch mode retries those sends.
 
 ## Screenshots
 

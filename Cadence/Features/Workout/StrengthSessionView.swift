@@ -26,6 +26,7 @@ struct StrengthSessionView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         header
+                        ClaudeEditCards(session: session)
                         if !session.exercises.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
                                 SectionHeader(title: "Movements") {

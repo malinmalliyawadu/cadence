@@ -70,8 +70,32 @@ enum ImportService {
     /// keeping its Health link so the next sync enriches the import rather than recreating it. `replacingExisting`
     /// wipes every session first, for reseeding a simulator after the parser changes.
     static func apply(_ parsed: WorkoutExportParser.Result, replacingExisting: Bool, in context: ModelContext, coordinator: PlanCoordinator) -> Summary {
-        if replacingExisting { coordinator.deleteAllSessions(in: context) }
         let calendar = coordinator.calendar
+        // A session keeps its ID when the import brings the same day's back, so whatever was sent an
+        // export before sees an edited session rather than a second one.
+        var replacedIDs: [Modality: [Date: UUID]] = [:]
+        if replacingExisting {
+            for session in ((try? context.fetch(FetchDescriptor<TrainingSession>())) ?? []) where session.status == .completed {
+                let day = calendar.startOfDay(for: session.date)
+                if replacedIDs[session.modality]?[day] == nil { replacedIDs[session.modality, default: [:]][day] = session.id }
+            }
+            coordinator.deleteAllSessions(in: context)
+        }
+        /// A session to fill in from the import: the finished one it replaces, or a new one.
+        func sessionToFill(replacing replaced: TrainingSession?, date: Date, modality: Modality, minutes: Double) -> TrainingSession {
+            if let replaced {
+                for exercise in replaced.exercises { context.delete(exercise) }
+                replaced.become(modality)
+                replaced.date = date
+                replaced.plannedMinutes = minutes
+                replaced.weekStart = coordinator.weekStart(containing: date)
+                return replaced
+            }
+            let session = TrainingSession(date: date, modality: modality, plannedMinutes: minutes, weekStart: coordinator.weekStart(containing: date))
+            if let id = replacedIDs[modality]?.removeValue(forKey: calendar.startOfDay(for: date)) { session.id = id }
+            context.insert(session)
+            return session
+        }
         let existing = (try? context.fetch(FetchDescriptor<TrainingSession>())) ?? []
         let existingKeys = Set(existing.compactMap(\.importKey))
         var summary = Summary(unmapped: parsed.unmapped, skippedActivities: parsed.skippedActivities)
@@ -80,13 +104,15 @@ enum ImportService {
         dayFormatter.dateFormat = "yyyy-MM-dd"
 
         /// Whether the day already holds the work. If not, clears the way for the import and hands
-        /// over the Health workout linked to what it cleared (a watch-recorded lift has no sets).
-        func clearDay(_ modality: Modality, on date: Date) -> (alreadyLogged: Bool, healthWorkoutID: String?) {
+        /// over the Health workout linked to what it cleared (a watch-recorded lift has no sets), and
+        /// the session itself if it was finished, for the import to fill in.
+        func clearDay(_ modality: Modality, on date: Date) -> (alreadyLogged: Bool, healthWorkoutID: String?, replaced: TrainingSession?) {
             let sameDay = existing.filter { !$0.isDeleted && $0.modality == modality && calendar.isDate($0.date, inSameDayAs: date) }
-            if sameDay.contains(where: { $0.status == .completed && (modality != .strength || $0.loggedSetCount > 0) }) { return (true, nil) }
+            if sameDay.contains(where: { $0.status == .completed && (modality != .strength || $0.loggedSetCount > 0) }) { return (true, nil, nil) }
             let linked = sameDay.lazy.compactMap(\.healthWorkoutID).first
-            sameDay.forEach(context.delete)
-            return (false, linked)
+            let finished = sameDay.first { $0.status == .completed }
+            for session in sameDay where session !== finished { context.delete(session) }
+            return (false, linked, finished)
         }
 
         var equipment = Set<Equipment>()
@@ -98,7 +124,7 @@ enum ImportService {
             let day = clearDay(.strength, on: imported.date)
             if day.alreadyLogged { summary.skippedExisting += 1; continue }
             let minutes = imported.estimatedMinutes.rounded()
-            let session = TrainingSession(date: imported.date, modality: .strength, plannedMinutes: minutes, weekStart: coordinator.weekStart(containing: imported.date))
+            let session = sessionToFill(replacing: day.replaced, date: imported.date, modality: .strength, minutes: minutes)
             session.importKey = key
             session.healthWorkoutID = day.healthWorkoutID
             session.half = imported.half
@@ -124,7 +150,6 @@ enum ImportService {
             if let focus = imported.focus, imported.date >= lastImported[imported.half]?.date ?? .distantPast {
                 lastImported[imported.half] = (imported.date, focus)
             }
-            context.insert(session)
             summary.strengthSessions += 1
         }
 
@@ -134,7 +159,7 @@ enum ImportService {
             let day = clearDay(.running, on: run.date)
             if day.alreadyLogged { summary.skippedExisting += 1; continue }
             let minutes = (run.minutes).rounded()
-            let session = TrainingSession(date: run.date, modality: .running, plannedMinutes: minutes, weekStart: coordinator.weekStart(containing: run.date))
+            let session = sessionToFill(replacing: day.replaced, date: run.date, modality: .running, minutes: minutes)
             session.importKey = key
             session.healthWorkoutID = day.healthWorkoutID
             session.runKind = run.kind
@@ -143,7 +168,6 @@ enum ImportService {
             session.actualMinutes = minutes
             session.distanceKm = (run.kilometres * 10).rounded() / 10
             session.rpe = run.kind.defaultRPE
-            context.insert(session)
             summary.runs += 1
         }
 
@@ -162,6 +186,7 @@ enum ImportService {
             }
         }
         try? context.save()
+        coordinator.onTrainingChange()
         return summary
     }
 }

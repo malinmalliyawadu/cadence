@@ -93,6 +93,7 @@ extension HistoryReader {
         descriptor.relationshipKeyPathsForPrefetching = [\.exercises]
         return try modelContext.fetch(descriptor).map { session in
             ExportSession(
+                id: session.id,
                 date: session.completedAt ?? session.date,
                 modality: session.modality,
                 title: session.title,

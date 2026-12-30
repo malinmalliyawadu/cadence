@@ -28,6 +28,8 @@ struct SimpleSessionView: View {
                     }
                     .padding(.top, 8)
 
+                    ClaudeEditCards(session: session)
+
                     if session.modality == .running, session.runKind != nil {
                         targetCard(coordinator.runTarget(for: session, in: context))
                     }
@@ -87,6 +89,7 @@ struct SimpleSessionView: View {
         }
         // Another type of run, or a run that became a class or the other way round, starts from its own plan.
         .onChange(of: session.runKindRaw) { _, _ in startFromPlan() }
+        .onChange(of: session.plannedMinutes) { _, _ in if session.status == .planned { startFromPlan() } }
         .onAppear { startFromPlan() }
     }
 
