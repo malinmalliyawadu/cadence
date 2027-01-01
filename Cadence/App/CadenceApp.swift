@@ -34,6 +34,7 @@ struct CadenceApp: App {
         schedule.isRecording = { live.isRecording($0) }
         let server = ServerSyncService(container: container, calendar: coordinator.calendar, schedule: schedule)
         coordinator.onTrainingChange = { server.requestSend() }
+        coordinator.onRecoveryChange = { if server.sendsRecovery { server.requestSchedule() } }
         _coordinator = State(initialValue: coordinator)
         _server = State(initialValue: server)
         appDelegate.server = server

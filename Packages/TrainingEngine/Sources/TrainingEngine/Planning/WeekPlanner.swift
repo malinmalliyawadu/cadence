@@ -78,6 +78,8 @@ public struct PlannedSession: Sendable, Hashable, Identifiable {
     public let plannedMinutes: Double
     public let estimatedLoad: Double
     public let note: String?
+    /// For a run, how the week's load became its minutes.
+    public var budget: RunReason.Budget?
 
     public var modality: Modality {
         switch kind {
@@ -195,10 +197,12 @@ public enum WeekPlanner {
     // MARK: Load budgeting
 
     private static func weeklyTarget(input: Input, readiness: Readiness, fallback: Double) -> Double {
-        if let chronic = input.load.today?.chronic, chronic > 20 {
-            return chronic * 7 * readiness.weeklyLoadFactor
-        }
-        return fallback
+        usualWeekLoad(input).map { $0 * readiness.weeklyLoadFactor } ?? fallback
+    }
+
+    /// A usual week from the 28-day average, once there is enough history for one.
+    private static func usualWeekLoad(_ input: Input) -> Double? {
+        input.load.today.flatMap { $0.chronic > 20 ? $0.chronic * 7 : nil }
     }
 
     private static func buildSessions(input: Input, readiness: Readiness, notes: inout [String]) -> [PlannedSession] {
@@ -241,7 +245,9 @@ public enum WeekPlanner {
                     kind: .run(kind),
                     plannedMinutes: minutes,
                     estimatedLoad: minutes * kind.defaultRPE,
-                    note: nil
+                    note: nil,
+                    budget: .init(weekLoad: target, usualWeekLoad: usualWeekLoad(input), factor: usualWeekLoad(input) == nil ? nil : readiness.weeklyLoadFactor, otherSessionsLoad: fixedLoad,
+                                  runLoad: share, minutesBeforeLimits: raw, shortestMinutes: bounds.lowerBound, longestMinutes: bounds.upperBound)
                 ))
             }
             if trimmed { notes.append("Runs are at their minimum duration because lifting already fills this week's load budget.") }

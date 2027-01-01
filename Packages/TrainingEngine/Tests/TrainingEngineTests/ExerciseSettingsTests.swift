@@ -224,7 +224,8 @@ struct ExerciseSettingsTests {
         #expect(deload.decision == .deload)
         // 94.7 kg is 10% off, and the stack goes 7, 12 ... 92, 97.
         #expect(deload.weightKg == 92)
-        #expect(Progression.load(for: stack, history: stall, reps: 4, rir: 2) == SchemeLoad(weightKg: 97, isDeload: true))
+        let heavy = Progression.load(for: stack, history: stall, reps: 4, rir: 2)
+        #expect(heavy?.weightKg == 97 && heavy?.isDeload == true && heavy?.reason.source == .deload)
 
         var light = entry(press.id, weight: 92, reps: 6, rir: 4)
         light.isDeload = true

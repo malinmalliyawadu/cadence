@@ -78,6 +78,7 @@ final class ServerSyncService {
         var scheduleWrittenAt: Date?
         var scheduleProblem: ScheduleProblem?
         var scheduleRefusedAt: Date?
+        var sendsRecovery: Bool?
     }
 
     enum ScheduleProblem: String, Codable {
@@ -99,6 +100,8 @@ final class ServerSyncService {
     var isWaiting: Bool { !saved.uploads.isEmpty }
     /// Whether edits from the server are fetched and made. Off until the athlete turns it on.
     var letsClaudeEdit: Bool { saved.letsClaudeEdit ?? false }
+    /// Whether recovery goes with the schedule. It is health data, so it has a switch of its own, off until turned on.
+    var sendsRecovery: Bool { saved.sendsRecovery ?? false }
     var scheduleSentAt: Date? { saved.scheduleSentAt }
     var scheduleProblem: ScheduleProblem? { saved.scheduleProblem }
     var isReady: Bool { hasKey && (try? ServerAddress.parse(saved.address).get()) != nil }
@@ -120,6 +123,9 @@ final class ServerSyncService {
     @ObservationIgnored private let fetcher: URLSession
     @ObservationIgnored private var fetching: Task<Void, Never>?
     @ObservationIgnored private var pendingSchedule: Task<Void, Never>?
+    @ObservationIgnored private var sendingSchedule: Task<Void, Never>?
+    @ObservationIgnored private var scheduleAskedAgain = false
+    @ObservationIgnored private var scheduleAskedToForce = false
     @ObservationIgnored private var onScreen: Set<UUID> = []
     @ObservationIgnored private var saves: (any NSObjectProtocol)?
 
@@ -206,6 +212,7 @@ final class ServerSyncService {
             pending?.cancel()
             pendingSchedule?.cancel()
             pendingSchedule = nil
+            sendingSchedule?.cancel()
             cancelUploads()
             store()
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshIdentifier)
@@ -251,6 +258,7 @@ final class ServerSyncService {
         await fetchEdits()
         sendSchedule()
         await pending?.value
+        await sendingSchedule?.value
     }
 
     /// Asks iOS for a turn in the background later. It decides when, if ever.
@@ -420,6 +428,14 @@ final class ServerSyncService {
         sendSchedule(force: true)
     }
 
+    /// Sends recovery with the schedule, or stops. The server hears at once, and deletes what it has when it is off.
+    func setSendsRecovery(_ on: Bool) {
+        guard on != sendsRecovery else { return }
+        saved.sendsRecovery = on
+        store()
+        sendSchedule(force: true)
+    }
+
     /// Asked for after every save. Several close together, a week being planned, go as one.
     func requestSchedule() {
         guard schedule != nil, isOn, pendingSchedule == nil else { return }
@@ -433,14 +449,36 @@ final class ServerSyncService {
         }
     }
 
-    /// Hands the whole schedule to iOS, unless the server has this one or it is already on its way.
+    /// Brings the preview of the days not planned yet up to date, then hands over the schedule.
     private func sendSchedule(force: Bool = false) {
+        guard let schedule, isOn, saved.problem != .keyRefused else { return }
+        scheduleAskedToForce = scheduleAskedToForce || force
+        guard sendingSchedule == nil else { scheduleAskedAgain = true; return }
+        let time = BackgroundTime()
+        sendingSchedule = Task {
+            repeat {
+                scheduleAskedAgain = false
+                await schedule.refreshPreview()
+                guard !Task.isCancelled else { break }
+                let force = scheduleAskedToForce
+                scheduleAskedToForce = false
+                handOverSchedule(force: force)
+            } while scheduleAskedAgain
+            sendingSchedule = nil
+            time.end()
+            // Turned off and on again while this was finishing.
+            if scheduleAskedAgain { scheduleAskedAgain = false; sendSchedule() }
+        }
+    }
+
+    /// Hands the whole schedule to iOS, unless the server has this one or it is already on its way.
+    private func handOverSchedule(force: Bool) {
         guard let schedule, isOn, saved.problem != .keyRefused, let url = try? ServerAddress.parse(saved.address).get(), let secret = key.read() else { return }
         // A server with nowhere to put it is asked again tomorrow.
         if !force, saved.scheduleProblem == .notSupported, let refused = saved.scheduleRefusedAt, abs(refused.timeIntervalSinceNow) < 24 * 60 * 60 { return }
         do {
             let now = max(Date.now, (saved.scheduleWrittenAt ?? .distantPast).addingTimeInterval(0.001))
-            var export = schedule.export(editing: letsClaudeEdit)
+            var export = schedule.export(editing: letsClaudeEdit, sharesRecovery: sendsRecovery)
             export.sentAt = ScheduleExport.moment(now)
             let sent = SentSchedule(fingerprint: try export.fingerprint(), results: export.results)
             let isOnTheWay = saved.uploads.values.contains { $0.failures == 0 && $0.schedule?.fingerprint == sent.fingerprint && $0.schedule?.results == sent.results }

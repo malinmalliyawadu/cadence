@@ -64,11 +64,18 @@ WORKS WITH APPLE HEALTH
 Runs and classes recorded on Apple Watch log themselves, with your Workout Effort Score. Finished strength sessions save to Health and count toward your rings.
 
 PRIVATE BY DESIGN
-No account, no tracking, no analytics. Your training stays on your iPhone unless you choose to share it. If you run a server of your own, Cadence can send your sessions, plan and exercise settings there, and let Claude suggest changes to your plan through it. Both are off until you set them up.
+No account, no tracking, no analytics. Your training stays on your iPhone unless you choose to share it. If you run a server of your own, Cadence can send your sessions, plan and exercise settings there, send your recovery too, and let Claude suggest changes to your plan through it. Each is off until you turn it on.
 
 ### What's new
 
-First release.
+On a day your recovery or training load lowers your weights, the cut now comes off the weight you had earned, so a low day never asks for more.
+
+If you run a server of your own, Cadence can now work with it. Each part is off until you turn it on, in Settings, Send to my server.
+
+- Send each finished session to your server as you train, with your whole history the first time.
+- Send your plan and exercise settings too, with why each target was set and a preview of the next two weeks.
+- Let Claude change sessions you haven't started. Each one says what changed and why, and one tap undoes it.
+- Send your recovery, with the averages behind it.
 
 ### App Review notes
 
@@ -80,8 +87,9 @@ location" is tapped in Settings.
 Settings, Send to my server is optional and off by default. It is for people who run their own server:
 they enter its https address and key, and Cadence sends their finished sessions there, including heart
 rate and active energy read from Apple Health, with their plan and exercise settings, as the screen says
-before it is turned on. A second switch, also off, lets edits to the plan come back from that server. No address
-is built in, and the developer receives nothing. The background fetch mode retries those sends.
+before it is turned on. Two more switches, each off until turned on, send the latest recovery level with the heart
+rate variability, resting heart rate and sleep averages from Apple Health behind it, and let edits to the plan come
+back from that server. No address is built in, and the developer receives nothing. The background fetch mode retries those sends.
 
 ## Screenshots
 

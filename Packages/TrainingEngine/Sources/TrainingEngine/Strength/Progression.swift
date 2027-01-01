@@ -18,8 +18,10 @@ public struct ExercisePrescription: Codable, Sendable, Hashable, Identifiable {
     /// A deliberately light session after a stall. Logged, it is remembered as one, so it never
     /// sets the estimate progression works from or counts toward the next stall.
     public let isDeload: Bool
+    /// Where each of the numbers came from.
+    public let reason: TargetReason
 
-    public init(exercise: Exercise, sets: Int, repRange: ClosedRange<Int>, targetRIR: Int, weightKg: Double?, isFocus: Bool, rationale: String, plannerScheme: SetScheme? = nil, isDeload: Bool = false) {
+    public init(exercise: Exercise, sets: Int, repRange: ClosedRange<Int>, targetRIR: Int, weightKg: Double?, isFocus: Bool, rationale: String, plannerScheme: SetScheme? = nil, isDeload: Bool = false, reason: TargetReason = .unknown) {
         self.exercise = exercise
         self.sets = sets
         self.repRange = repRange
@@ -29,6 +31,7 @@ public struct ExercisePrescription: Codable, Sendable, Hashable, Identifiable {
         self.rationale = rationale
         self.plannerScheme = plannerScheme ?? SetScheme(sets: sets, reps: repRange, rir: targetRIR)
         self.isDeload = isDeload
+        self.reason = reason
     }
 
     /// Estimated minutes including rest, used by the planner's load model.
@@ -68,6 +71,8 @@ public struct ProgressionBasis: Sendable, Hashable {
     /// The estimated one-rep max the next prescription works from, bodyweight included for
     /// bodyweight movements.
     public let oneRepMax: Double
+    /// The session that estimate is from.
+    public let oneRepMaxDate: Date
     public let state: State
 }
 
@@ -75,6 +80,8 @@ public struct ProgressionResult: Sendable, Hashable {
     public let weightKg: Double?
     public let decision: ProgressionDecision
     public let rationale: String
+    /// The same decision as facts: the rule, the session behind it, and any cut.
+    public let reason: WeightReason
 }
 
 /// RIR-driven autoregulated progression. The core idea: the final working set gives us
@@ -112,24 +119,36 @@ public enum Progression {
         if last.isDeload {
             let deloads = sessions.prefix { $0.isDeload }
             let stalled = sessions.dropFirst(deloads.count).prefix { !$0.isDeload }.prefix(3)
-            let best = (Array(deloads) + Array(stalled)).compactMap { $0.sessionOneRepMax(bodyweightKg: base) }.max() ?? lastE1RM
-            return ProgressionBasis(last: last, oneRepMax: best, state: .returning)
+            let best = best(of: Array(deloads) + Array(stalled), bodyweightKg: base)
+            return ProgressionBasis(last: last, oneRepMax: best?.kg ?? lastE1RM, oneRepMaxDate: best?.date ?? last.date, state: .returning)
         }
 
-        let window = sessions.prefix { !$0.isDeload }.prefix(3).compactMap { $0.sessionOneRepMax(bodyweightKg: base) }
+        let recent = Array(sessions.prefix { !$0.isDeload }.prefix(3))
+        let window = recent.compactMap { $0.sessionOneRepMax(bodyweightKg: base) }
         if window.count == 3, window[0] <= window[1] * 1.005, window[1] <= window[2] * 1.005 {
-            return ProgressionBasis(last: last, oneRepMax: window.max() ?? lastE1RM, state: .stalled)
+            let best = best(of: recent, bodyweightKg: base)
+            return ProgressionBasis(last: last, oneRepMax: best?.kg ?? lastE1RM, oneRepMaxDate: best?.date ?? last.date, state: .stalled)
         }
-        return ProgressionBasis(last: last, oneRepMax: lastE1RM, state: .progressing)
+        return ProgressionBasis(last: last, oneRepMax: lastE1RM, oneRepMaxDate: last.date, state: .progressing)
     }
 
-    /// Decides the next working weight for an exercise.
+    /// The best estimate among `sessions`, newest first, and when it was. The newest wins a tie.
+    private static func best(of sessions: [ExerciseHistoryEntry], bodyweightKg: Double) -> (kg: Double, date: Date)? {
+        sessions.reduce(nil) { best, session in
+            guard let kg = session.sessionOneRepMax(bodyweightKg: bodyweightKg), kg > best?.kg ?? -.infinity else { return best }
+            return (kg, session.date)
+        }
+    }
+
+    /// Decides the next working weight for an exercise: what the athlete has earned, less any cut.
     /// - Parameters:
     ///   - history: past exposures, any order. The sessions since the last deload matter, three at most.
     ///   - repRange: the rep range the next session will prescribe.
     ///   - targetRIR: the RIR the next session will prescribe.
     ///   - readiness: multiplier from load management, 1.0 when fresh. Values below 1 cut load.
     ///   - readinessReason: why a cut applies, as a clause ("HRV is below your normal range"). Defaults to load.
+    ///   - loadReadiness: the multiplier training load alone calls for, where recovery may ask for more. Left out,
+    ///     the cut is all recovery's when there is a `readinessReason`, and all training load's when there is not.
     ///   - bodyweightKg: the athlete's bodyweight. For bodyweight movements (dips, pull-ups) the
     ///     logged weight is the *added* load, so the e1RM is computed on bodyweight plus added load
     ///     and the prescription is converted back to added load. Ignored for everything else.
@@ -140,37 +159,83 @@ public enum Progression {
         targetRIR: Int,
         readiness: Double = 1.0,
         readinessReason: String? = nil,
+        loadReadiness: Double? = nil,
         bodyweightKg: Double = 0
     ) -> ProgressionResult {
+        let basis = basis(for: exercise, history: history, bodyweightKg: bodyweightKg)
+        let earned = earned(for: exercise, basis: basis, repRange: repRange, targetRIR: targetRIR, bodyweightKg: bodyweightKg)
+        // A deload is light already, and with no weight there is nothing to take off.
+        guard readiness < 0.97, earned.decision != .deload, let weight = earned.weightKg else {
+            return ProgressionResult(weightKg: earned.weightKg, decision: earned.decision, rationale: earned.rationale,
+                                     reason: WeightReason(source: earned.source, rule: earned.rule, basis: basis, earnedKg: earned.weightKg))
+        }
+
+        // The cut comes off the weight the athlete would otherwise lift, so a low day can never ask for more.
+        // As when progressing, one session moves two increments at most, or the way back would take weeks.
+        let base = exercise.equipment == .bodyweight ? max(0, bodyweightKg) : 0
+        func lowered(to factor: Double) -> Double {
+            guard factor < 0.97 else { return weight }
+            return min(weight, max(exercise.nearestLoadable((weight + base) * factor - base), earned.lightestKg))
+        }
+        func percent(_ factor: Double) -> Int { Int(((1 - factor) * 100).rounded()) }
+        let loadFactor = max(readiness, loadReadiness ?? (readinessReason == nil ? readiness : 1))
+        let afterLoad = lowered(to: loadFactor)
+        let final = lowered(to: readiness)
+        var cuts: [WeightReason.Cut] = []
+        if afterLoad < weight { cuts.append(.init(cause: .trainingLoad, percent: percent(loadFactor), fromKg: weight, toKg: afterLoad)) }
+        if final < afterLoad { cuts.append(.init(cause: .recovery, percent: percent(readiness), fromKg: afterLoad, toKg: final, detail: readinessReason)) }
+
+        let why = readinessReason ?? "Training load is running high this week"
+        let less = "\(formatKg(weight - final)) kg lighter"
+        let rationale = switch (earned.rule, final < weight) {
+        case (.firstTime, true): "First time on this movement, and \(clause(why)), so this starts \(less). Log honest RIR and the load will self-correct next week."
+        case (.firstTime, false): earned.rationale
+        case (.newRepRange, true): "\(earned.rationale) \(why), so it is \(less)."
+        case (_, true): "\(why), so this is \(less) than you have earned. Keep the RIR honest."
+        case (_, false): "\(why), but no lighter weight is close enough to \(percent(readiness))% off, so this is what you have earned. Ease off if it feels heavy."
+        }
+        return ProgressionResult(weightKg: final, decision: earned.rule == .firstTime ? .start : .readinessCut, rationale: rationale,
+                                 reason: WeightReason(source: earned.source, rule: earned.rule, basis: basis, earnedKg: weight, cuts: cuts))
+    }
+
+    /// What the athlete has earned, before anything is taken off.
+    private struct Earned {
+        var weightKg: Double?
+        var decision: ProgressionDecision
+        var source: WeightReason.Source = .progression
+        var rule: WeightReason.Rule
+        var rationale: String
+        /// As far down as a cut may go.
+        var lightestKg = 0.0
+    }
+
+    private static func earned(for exercise: Exercise, basis: ProgressionBasis?, repRange: ClosedRange<Int>, targetRIR: Int, bodyweightKg: Double) -> Earned {
         let increment = exercise.incrementKg
         let base = exercise.equipment == .bodyweight ? max(0, bodyweightKg) : 0
 
-        guard let basis = basis(for: exercise, history: history, bodyweightKg: bodyweightKg) else {
-            let start = exercise.startingWeightKg > 0 ? exercise.loadable(exercise.startingWeightKg * readiness) : nil
-            let rationale: String
-            if start == nil {
-                rationale = "First time on this movement. Work up to a weight where \(repRange.lowerBound) reps leaves \(targetRIR) in reserve."
-            } else if readiness < 0.97 {
-                let reason = clause(readinessReason ?? "Training load is running high this week")
-                rationale = "First time on this movement, and \(reason), so this starts \(Int(((1 - readiness) * 100).rounded()))% lighter. Log honest RIR and the load will self-correct next week."
-            } else {
-                rationale = "First time on this movement. Starting conservatively; log honest RIR and the load will self-correct next week."
+        guard let basis else {
+            guard exercise.startingWeightKg > 0 else {
+                return Earned(decision: .start, source: .noHistory, rule: .firstTime,
+                              rationale: "First time on this movement. Work up to a weight where \(repRange.lowerBound) reps leaves \(targetRIR) in reserve.")
             }
-            return ProgressionResult(weightKg: start, decision: .start, rationale: rationale)
+            return Earned(weightKg: exercise.loadable(exercise.startingWeightKg), decision: .start,
+                          source: exercise.settings.startingWeightKg == nil ? .defaultStartingWeight : .ownStartingWeight, rule: .firstTime,
+                          rationale: "First time on this movement. Starting conservatively; log honest RIR and the load will self-correct next week.")
         }
 
         // Stalled: fatigue is masking fitness. Ten percent off the estimate where the athlete
         // stalled, not off the worst day of the three, which would cut far more than ten percent.
         if basis.state == .stalled {
             let deload = exercise.loadable(load(forOneRepMax: basis.oneRepMax * 0.9, reps: repRange.lowerBound, rir: targetRIR) - base)
-            return ProgressionResult(weightKg: deload, decision: .deload, rationale: "No progress across three sessions. Dropping 10% for a week so you come back stronger.")
+            return Earned(weightKg: deload, decision: .deload, source: .deload, rule: .deloadAfterStall,
+                          rationale: "No progress across three sessions. Dropping 10% for a week so you come back stronger.")
         }
 
         // The load that puts the bottom of the rep range at the target RIR. Using the
         // bottom of the range means the athlete can grow into the top before the weight moves.
         // For bodyweight movements this is the added load, which can legitimately be zero.
         let last = basis.last
-        let ideal = load(forOneRepMax: basis.oneRepMax, reps: repRange.lowerBound, rir: targetRIR) * readiness - base
+        let ideal = load(forOneRepMax: basis.oneRepMax, reps: repRange.lowerBound, rir: targetRIR) - base
         let lastWeight = last.workingSets.map(\.weightKg).max() ?? ideal
         let lastMeanRIR = last.meanRIR ?? Double(targetRIR)
         let hitTopOfRange = last.workingSets.allSatisfy { $0.reps >= last.targetReps.upperBound }
@@ -179,49 +244,46 @@ public enum Progression {
         // not of fitness, so the load goes straight to the new range rather than two steps toward it.
         if exercise.settings.scheme != nil, last.targetReps != repRange {
             let weight = exercise.loadable(ideal)
-            let decision: ProgressionDecision = readiness < 0.97 ? .readinessCut : weight > lastWeight ? .increase : weight < lastWeight ? .reduce : .hold
-            var rationale = "New rep range since last time. This is \(repRange.lowerBound) reps at \(targetRIR) in reserve from your estimated max."
-            if readiness < 0.97 {
-                rationale += " \(readinessReason ?? "Training load is running high this week"), so it is \(Int(((1 - readiness) * 100).rounded()))% lighter."
-            }
-            return ProgressionResult(weightKg: weight, decision: decision, rationale: rationale)
+            return Earned(weightKg: weight, decision: weight > lastWeight ? .increase : weight < lastWeight ? .reduce : .hold, rule: .newRepRange,
+                          rationale: "New rep range since last time. This is \(repRange.lowerBound) reps at \(targetRIR) in reserve from your estimated max.")
         }
 
         // Never jump more than two increments in one go: the e1RM estimate gets noisy
         // when RIR is high and we would rather be right over four weeks than bold once.
         let maxUp = lastWeight + increment * 2
-        let maxDown = lastWeight - increment * 2
-        var next = exercise.loadable(min(max(ideal, max(maxDown, 0)), maxUp))
+        let maxDown = max(lastWeight - increment * 2, 0)
+        var next = exercise.loadable(min(max(ideal, maxDown), maxUp))
 
         let decision: ProgressionDecision
+        let rule: WeightReason.Rule
         let rationale: String
-        if readiness < 0.97 {
-            decision = .readinessCut
-            let reason = readinessReason ?? "Training load is running high this week"
-            rationale = "\(reason), so this is \(Int(((1 - readiness) * 100).rounded()))% lighter than you have earned. Keep the RIR honest."
-        } else if basis.state == .returning {
+        if basis.state == .returning {
             // The deload's RIR says how light it was, not how fit the athlete is, so it decides nothing.
             decision = .resume
+            rule = .resumeAfterDeload
             rationale = "Back from the deload, so this picks up from your best before it."
         } else if lastMeanRIR >= Double(last.targetRIR) + 1 {
             next = max(next, exercise.loadable(lastWeight + increment))
             decision = .increase
+            rule = .easierThanTarget
             rationale = "Last time finished \(formatRIR(lastMeanRIR)) in reserve against a target of \(last.targetRIR). Adding load."
         } else if hitTopOfRange && lastMeanRIR >= Double(last.targetRIR) {
             next = max(next, exercise.loadable(lastWeight + increment))
             decision = .increase
+            rule = .topOfRange
             rationale = "Every set reached \(last.targetReps.upperBound) reps with \(formatRIR(lastMeanRIR)) in reserve. Adding load."
         } else if lastMeanRIR <= Double(last.targetRIR) - 1 {
             next = min(next, lastWeight)
             decision = .reduce
+            rule = .harderThanTarget
             rationale = "Last time finished \(formatRIR(lastMeanRIR)) in reserve, below the \(last.targetRIR) target. Easing back so every set stays clean."
         } else {
             next = exercise.loadable(lastWeight)
             decision = .hold
+            rule = .onTarget
             rationale = "Right on target last time. Same weight; aim for one more rep per set."
         }
-
-        return ProgressionResult(weightKg: next, decision: decision, rationale: rationale)
+        return Earned(weightKg: next, decision: decision, rule: rule, rationale: rationale, lightestKg: maxDown)
     }
 
     /// A sentence opening as a mid-sentence clause: "Training load" becomes "training load", "HRV" stays.
@@ -229,6 +291,8 @@ public enum Progression {
         guard let first = text.first, let second = text.dropFirst().first, second.isLowercase else { return text }
         return first.lowercased() + text.dropFirst()
     }
+
+    private static func formatKg(_ value: Double) -> String { value.formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) }
 
     private static func formatRIR(_ value: Double) -> String {
         value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
