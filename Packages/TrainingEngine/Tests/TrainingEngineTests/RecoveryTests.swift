@@ -185,14 +185,14 @@ struct RecoveryTests {
         let result = Progression.nextLoad(for: press, history: history, repRange: 6...8, targetRIR: 2,
                                           readiness: 0.9, readinessReason: "HRV is below your normal range")
         #expect(result.decision == .readinessCut)
-        #expect(result.rationale == "HRV is below your normal range, so this is 10% lighter than you have earned. Keep the RIR honest.")
+        #expect(result.rationale == "HRV is below your normal range, so this is 5 kg lighter than you have earned. Keep the RIR honest.")
         #expect(result.weightKg! < 80)
 
         let first = Progression.nextLoad(for: press, history: [], repRange: 6...8, targetRIR: 2,
                                          readiness: 0.95, readinessReason: "HRV is below your normal range")
         #expect(first.weightKg == 37.5)
-        #expect(first.rationale.hasPrefix("First time on this movement, and HRV is below your normal range, so this starts 5% lighter."))
+        #expect(first.rationale.hasPrefix("First time on this movement, and HRV is below your normal range, so this starts 2.5 kg lighter."))
         let loaded = Progression.nextLoad(for: press, history: [], repRange: 6...8, targetRIR: 2, readiness: 0.9)
-        #expect(loaded.rationale.hasPrefix("First time on this movement, and training load is running high this week, so this starts 10% lighter."))
+        #expect(loaded.rationale.hasPrefix("First time on this movement, and training load is running high this week, so this starts 5 kg lighter."))
     }
 }

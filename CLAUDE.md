@@ -7,7 +7,7 @@ and the weather, generates every strength session, and progresses load from reps
 ## Layout
 
 - `Packages/TrainingEngine` - pure Swift, Foundation only, all the maths. `swift test` runs
-  193 tests in under a second. Everything that decides what to train lives here, never in views.
+  211 tests in under a second. Everything that decides what to train lives here, never in views.
   - `Strength/Progression.swift` - RIR-driven load prescription (see below).
   - `Strength/WorkoutGenerator.swift` - six-slot session builder with focus, antagonist and balance slots, plus the
     movements the athlete always wants in an upper or lower session (Settings, In every session). A movement set to
@@ -16,6 +16,10 @@ and the weather, generates every strength session, and progresses load from reps
     and starting weight, sets, reps and RIR, rest, warm-up, and how often to suggest it. `Exercise.configured(with:)`
     puts them on the catalogue movement, and the effective values (`incrementKg`, `loadable(_:)`) are what progression,
     warm-ups, rest and scheme switches read. Never read a catalogue default directly.
+  - `Strength/TargetReason.swift` + `Running/RunReason.swift` - why a target is what it is: who chose the sets, reps and RIR, the
+    slot, the rule and session behind the weight, and any cut. Written when the target is set and stored with it
+    (`PlannedExercise.reason`, `TrainingSession.runReason`), never worked out afterwards. Nil is unknown and stays unknown.
+    Whatever changes a target has to say so: `PlannedExercise.prescribe`, `explain` or `returnToPlanner`.
   - `Strength/SwapRanking.swift` - orders replacements for a movement: same muscle and pattern, then the focus, then familiarity.
   - `Strength/StrengthWorkoutRecord.swift` - a finished session as a Health workout: span from the logged sets, active energy from MET by session RPE.
   - `Strength/WarmUp.swift` - the warm-up ramp before a movement's working sets, modelled on the athlete's own log
@@ -30,6 +34,9 @@ and the weather, generates every strength session, and progresses load from reps
   - `Load/TrainingLoad.swift` - session-RPE load, EWMA acute:chronic ratio, monotony, strain, readiness.
   - `Load/Recovery.swift` - today's recovery from HRV, resting heart rate and sleep against the athlete's own baselines.
   - `Planning/WeekPlanner.swift` - weekly load budget, then exhaustive scored search over day assignments.
+  - `Planning/PlanState.swift` - everything a week is planned from, as plain values. `draftWeek` works a week out from it:
+    `PlanCoordinator.planWeek` saves the draft, and `SchedulePreview` makes the next 14 days' unplanned weeks from a copy
+    and never saves. Both use the same draft, so a preview is what planning would give.
   - `Planning/Weather.swift` - running score from a daily forecast (weighted geometric mean).
   - `Running/RunTargets.swift` - target pace from recent runs (Daniels VDOT, best run of eight weeks) and heart-rate zones (Karvonen when resting HR is known).
   - `Running/RacePrediction.swift` - predicted 5 km, 10 km, half and marathon times from that fitness (Daniels' curves
@@ -50,6 +57,9 @@ and the weather, generates every strength session, and progresses load from reps
     unplanned week, and never putting in a movement set to Less often or Never, or on equipment turned off. Taking one out
     is always fine. The server checks the same, but these rules are the ones that count.
   - `Export/ScheduleExport.swift` - every session from today on, every movement with its settings, and what became of each edit.
+    `ReasonExport` has the reasons. The preview is a field of its own, so a server that does not know it never takes a
+    provisional session for real; those have no version, so nothing can edit them. `RecoveryExport` has recovery and the rule
+    for lowering weights, sent only with its switch on; without it a recovery cut is sent as `not_shared`.
   - `Import/WorkoutExportParser.swift` + `Exercises/ExerciseAliases.swift` - CSV import and name mapping.
 - `Cadence/` - the app. SwiftUI, SwiftData, Swift Charts, HealthKit, CoreLocation, MapKit (reverse geocoding). iOS 26+.
   - `Features/History/` - the History tab: finished sessions by month (filter by modality, search by movement), and every
@@ -88,6 +98,9 @@ and the weather, generates every strength session, and progresses load from reps
     another or Send now. Never log the key or training. Sessions are matched by `TrainingSession.id`, so nothing may
     give an existing session a new ID: an import that replaces a finished day keeps that day's. Deletions are not sent.
     The schedule goes the same way to `schedule` beside that address, whole, after any save that changes it.
+    Recovery goes with it only if Send recovery is on (off by default: it is health data); off, the server deletes what it has.
+  - `Services/PreviewReader.swift` - reads `PlanState` and makes the preview on a background context, only when something it
+    goes by has changed.
   - `Services/ScheduleEditor.swift` - "Let Claude edit my schedule" (off by default). Edits are fetched from `edits` when
     Cadence opens, when a session is opened (three seconds, then it holds still until its screen is left) and on the
     background refresh. An edit, its `ScheduleEditRecord` and the session as it was are saved together, so one arriving twice
@@ -192,7 +205,8 @@ Run the parser over a real file: `CADENCE_EXPORT=~/Downloads/WorkoutExport.csv s
 - **Recovery trims today, load trims the week.** HRV (7-day mean of log SDNN against the 60 days before,
   plus or minus half an SD), resting heart rate (3 days against 30) and sleep (last night, last three nights)
   score a recovery level. Low or poor recovery takes 5 or 10% off today's lifts: readiness uses the lower of the
-  load and recovery multipliers. Sessions are generated a week ahead, so after each Health sync
+  load and recovery multipliers. The cut comes off the weight that was earned, to the nearest step and two steps at most
+  under the last session, so a low day never asks for more. Sessions are generated a week ahead, so after each Health sync
   `PlanCoordinator.applyRecovery` re-prescribes today's untouched strength session, and only when the multiplier changes.
   A session with a set logged is left alone. A heart rate set by hand stands until the athlete hands it back to Health
   in Settings; a bodyweight entered by hand stands until Health has a reading taken after it.

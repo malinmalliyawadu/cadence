@@ -60,6 +60,8 @@ struct SessionSnapshot: Codable {
         var isDeload: Bool
         var isWeightFixed: Bool
         var planned: [Planned]
+        // Optional, since an edit made by the version before kept none.
+        var reason: TargetReason?
     }
 
     var date: Date
@@ -70,6 +72,7 @@ struct SessionSnapshot: Codable {
     var workout: String?
     var recoveryFactor: Double
     var lifts: [Lift]
+    var runReason: RunReason?
 
     init(_ session: TrainingSession) {
         date = session.date
@@ -79,10 +82,11 @@ struct SessionSnapshot: Codable {
         runKind = session.runKindRaw
         workout = session.qualityWorkoutRaw
         recoveryFactor = session.recoveryFactor
+        runReason = session.runReason
         lifts = session.orderedExercises.map { exercise in
             Lift(exerciseID: exercise.exerciseID, scheme: exercise.scheme, plannerScheme: exercise.plannerScheme, weightKg: exercise.prescribedWeightKg, isFocus: exercise.isFocus,
                  rationale: exercise.rationale, isDeload: exercise.isDeload, isWeightFixed: exercise.isWeightFixed,
-                 planned: exercise.orderedSets.map { Planned(index: $0.index, weightKg: $0.weightKg, reps: $0.reps) })
+                 planned: exercise.orderedSets.map { Planned(index: $0.index, weightKg: $0.weightKg, reps: $0.reps) }, reason: exercise.reason)
         }
     }
 
@@ -94,6 +98,7 @@ struct SessionSnapshot: Codable {
         session.runKindRaw = runKind
         session.qualityWorkoutRaw = workout
         session.recoveryFactor = recoveryFactor
+        session.runReason = runReason
         for exercise in session.exercises { context.delete(exercise) }
         session.exercises = lifts.enumerated().map { order, lift in
             let exercise = PlannedExercise(exerciseID: lift.exerciseID, order: order, sets: lift.scheme.sets, repRange: lift.scheme.reps, targetRIR: lift.scheme.rir)
@@ -103,6 +108,7 @@ struct SessionSnapshot: Codable {
             exercise.rationale = lift.rationale
             exercise.isDeload = lift.isDeload
             exercise.isWeightFixed = lift.isWeightFixed
+            exercise.reason = lift.reason
             exercise.sets = lift.planned.map { SetRecord(index: $0.index, weightKg: $0.weightKg, reps: $0.reps) }
             return exercise
         }

@@ -30,6 +30,7 @@ public struct SchemeLoad: Sendable, Hashable {
     public let weightKg: Double
     /// The movement is due a deload, so the weight is 10% under where the athlete stalled.
     public let isDeload: Bool
+    public let reason: WeightReason
 }
 
 extension Progression {
@@ -48,6 +49,8 @@ extension Progression {
         let base = exercise.equipment == .bodyweight ? max(0, bodyweightKg) : 0
         let isDeload = basis.state == .stalled
         let total = load(forOneRepMax: basis.oneRepMax * (isDeload ? 0.9 : 1), reps: reps, rir: rir)
-        return SchemeLoad(weightKg: exercise.loadable(total - base), isDeload: isDeload)
+        let weight = exercise.loadable(total - base)
+        return SchemeLoad(weightKg: weight, isDeload: isDeload,
+                          reason: WeightReason(source: isDeload ? .deload : .preset, rule: isDeload ? .deloadAfterStall : .fromEstimatedMax, basis: basis, earnedKg: weight))
     }
 }

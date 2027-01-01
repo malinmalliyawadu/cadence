@@ -195,7 +195,8 @@ public struct Readiness: Sendable, Hashable {
         return recovery.reason
     }
 
-    private let loadOnlyMultiplier: Double
+    /// What training load alone calls for, before recovery is taken into account.
+    public let loadOnlyMultiplier: Double
 
     private init(loadMultiplier: Double, setReduction: Int, weeklyLoadFactor: Double, zone: LoadZone, headline: String, recovery: RecoveryStatus?) {
         self.loadOnlyMultiplier = loadMultiplier

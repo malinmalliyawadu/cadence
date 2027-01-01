@@ -61,6 +61,8 @@ final class TrainingSession {
     /// For a quality run, the workout it was planned as. Set when the run is planned and while it is
     /// still to come, so a finished run keeps the workout it was.
     var qualityWorkoutRaw: String?
+    /// A `RunReason`, written when the run is planned or changed. Nil on runs from before reasons were kept.
+    var runReasonData: Data?
 
     /// Seconds per kilometre for a finished run.
     var actualPace: Double? {
@@ -97,6 +99,7 @@ final class TrainingSession {
         recordedLive = false
         runKind = nil
         qualityWorkout = nil
+        runReason = nil
         distanceKm = nil
         rpe = nil
         actualMinutes = nil
@@ -129,6 +132,12 @@ final class TrainingSession {
     var qualityWorkout: QualityWorkout? {
         get { qualityWorkoutRaw.flatMap(QualityWorkout.init(rawValue:)) }
         set { qualityWorkoutRaw = newValue?.rawValue }
+    }
+
+    /// Why a run is the type and length it is.
+    var runReason: RunReason? {
+        get { runReasonData.flatMap { try? JSONDecoder().decode(RunReason.self, from: $0) } }
+        set { runReasonData = newValue.flatMap { try? JSONEncoder().encode($0) } }
     }
 
     var orderedExercises: [PlannedExercise] { exercises.sorted { $0.order < $1.order } }
@@ -220,6 +229,9 @@ final class PlannedExercise {
     var isDeload: Bool = false
     /// The weight was asked for by name, in an edit from the athlete's server, so recovery leaves it alone.
     var isWeightFixed: Bool = false
+    /// A `TargetReason`, written whenever the targets are. Nil on sessions from before reasons were kept, which is
+    /// never filled in afterwards.
+    var reasonData: Data?
 
     init(prescription: ExercisePrescription, order: Int) {
         exerciseID = prescription.exercise.id
@@ -234,6 +246,7 @@ final class PlannedExercise {
         isDeload = prescription.isDeload
         sets = []
         plannerScheme = prescription.plannerScheme
+        reason = prescription.reason
     }
 
     /// For imported history, where there was no prescription.
@@ -278,6 +291,33 @@ final class PlannedExercise {
             plannerRepUpper = newValue?.reps.upperBound
             plannerRIR = newValue?.rir
         }
+    }
+
+    /// Why the sets, reps, reps in reserve and weight are what they are.
+    var reason: TargetReason? {
+        get { reasonData.flatMap { try? JSONDecoder().decode(TargetReason.self, from: $0) } }
+        set { reasonData = newValue.flatMap { try? JSONEncoder().encode($0) } }
+    }
+
+    /// Changes part of the reason. What was there before reasons were kept stays unknown.
+    func explain(_ change: (inout TargetReason) -> Void) {
+        var reason = reason ?? .unknown
+        change(&reason)
+        self.reason = reason
+    }
+
+    /// Takes a weight progression worked out, and why.
+    func prescribe(_ result: ProgressionResult) {
+        prescribedWeightKg = result.weightKg
+        rationale = result.rationale
+        isDeload = result.decision == .deload
+        explain { $0.weight = result.reason }
+    }
+
+    /// Gives the slot back the planner's sets and reps.
+    func returnToPlanner(_ scheme: SetScheme) {
+        self.scheme = scheme
+        explain { $0.takeScheme(from: $0.slot == nil ? .unknown : .slot, setsTakenOff: max(0, ($0.slot?.scheme.sets ?? scheme.sets) - scheme.sets)) }
     }
 
     var orderedSets: [SetRecord] { sets.sorted { $0.index < $1.index } }

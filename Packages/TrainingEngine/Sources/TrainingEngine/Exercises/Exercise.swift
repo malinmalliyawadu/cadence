@@ -108,6 +108,14 @@ public struct Exercise: Codable, Sendable, Hashable, Identifiable {
     /// Load for an athlete with no history on this movement, in kilograms.
     public var startingWeightKg: Double { settings.startingWeightKg ?? defaultStartingWeightKg }
 
+    /// The load closest to `weight` that can be set up, the lighter of two as close.
+    public func nearestLoadable(_ weight: Double) -> Double {
+        let under = loadable(weight)
+        guard weight > under else { return under }
+        let over = loadable(under + incrementKg)
+        return over - weight < weight - under ? over : under
+    }
+
     /// The heaviest load at or under `weight` that can be set up: whole steps up from the lightest.
     public func loadable(_ weight: Double) -> Double {
         guard weight > minimumWeightKg else { return minimumWeightKg }

@@ -117,9 +117,8 @@ public enum RunPacing {
     }
 
     /// Current fitness from runs in the last `windowDays`.
-    public static func fitness(from runs: [RunEffort], asOf now: Date = .now, windowDays: Int = 56) -> Double? {
-        let start = now.addingTimeInterval(-Double(windowDays) * 86_400)
-        return runs.filter { $0.date >= start && $0.date <= now }.compactMap { vdot(distanceKm: $0.distanceKm, minutes: $0.minutes) }.max()
+    public static func fitness(from runs: [RunEffort], asOf now: Date = .now, windowDays: Int = windowDays) -> Double? {
+        best(from: runs, asOf: now, windowDays: windowDays)?.vdot
     }
 
     /// Seconds per kilometre at which running costs `fraction` of `vdot`.
@@ -139,12 +138,12 @@ public enum RunPacing {
     /// threshold at 86 to 88%, intervals at 97 to 100% (VO2max pace, Daniels' I), or speed reps at
     /// the pace of a flat-out mile (Daniels' R). `plannedMinutes` sizes a quality run's structure.
     public static func target(for kind: RunKind, vdot: Double?, zones: HeartRateZones?, workout: QualityWorkout = .threshold, plannedMinutes: Double? = nil) -> RunTarget {
-        let easy = vdot.map { band(0.65...0.74, of: $0) }
+        let easy = vdot.flatMap { vdot in share(for: .easy, workout: workout).map { band($0, of: vdot) } }
         switch kind {
         case .easy:
             return RunTarget(kind: kind, pace: easy, zone: 2, heartRate: zones?.range(zone: 2))
         case .long:
-            return RunTarget(kind: kind, pace: vdot.map { band(0.62...0.72, of: $0) }, zone: 2, heartRate: zones?.range(zone: 2))
+            return RunTarget(kind: kind, pace: vdot.flatMap { vdot in share(for: .long, workout: workout).map { band($0, of: vdot) } }, zone: 2, heartRate: zones?.range(zone: 2))
         case .quality:
             let pace = vdot.map { workPace(workout, vdot: $0) }
             let structure = plannedMinutes.map { QualityStructure.fitting(workout, plannedMinutes: $0, pace: pace) }
@@ -154,14 +153,10 @@ public enum RunPacing {
     }
 
     static func workPace(_ workout: QualityWorkout, vdot: Double) -> PaceRange {
-        switch workout {
-        case .threshold: return band(0.86...0.88, of: vdot)
-        case .intervals: return band(0.97...1.0, of: vdot)
-        case .speed:
-            let mile = 1.609344
-            let pace = predictedMinutes(distanceKm: mile, vdot: vdot) * 60 / mile
-            let rounded = PaceRange(fastest: pace - 3, slowest: pace + 3).rounded
-            return rounded.fastest == rounded.slowest ? PaceRange(fastest: rounded.fastest, slowest: rounded.slowest + 5) : rounded
-        }
+        if let share = share(for: .quality, workout: workout) { return band(share, of: vdot) }
+        let mile = 1.609344
+        let pace = predictedMinutes(distanceKm: mile, vdot: vdot) * 60 / mile
+        let rounded = PaceRange(fastest: pace - 3, slowest: pace + 3).rounded
+        return rounded.fastest == rounded.slowest ? PaceRange(fastest: rounded.fastest, slowest: rounded.slowest + 5) : rounded
     }
 }

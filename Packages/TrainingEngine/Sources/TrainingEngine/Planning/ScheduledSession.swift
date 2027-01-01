@@ -30,8 +30,10 @@ public struct ScheduledSession: Codable, Sendable, Hashable, Identifiable {
         public var isWeightFixed: Bool
         /// Sets the athlete planned themselves.
         public var setsByHand: [SetByHand]
+        /// Why the targets are what they are. Nil when they were set before Cadence kept reasons.
+        public var reason: TargetReason?
 
-        public init(exerciseID: String, sets: Int, reps: ClosedRange<Int>, rir: Int, weightKg: Double?, isWeightFixed: Bool = false, setsByHand: [SetByHand] = []) {
+        public init(exerciseID: String, sets: Int, reps: ClosedRange<Int>, rir: Int, weightKg: Double?, isWeightFixed: Bool = false, setsByHand: [SetByHand] = [], reason: TargetReason? = nil) {
             self.exerciseID = exerciseID
             self.sets = sets
             repLower = reps.lowerBound
@@ -40,6 +42,7 @@ public struct ScheduledSession: Codable, Sendable, Hashable, Identifiable {
             self.weightKg = weightKg
             self.isWeightFixed = isWeightFixed
             self.setsByHand = setsByHand
+            self.reason = reason
         }
     }
 
@@ -55,9 +58,13 @@ public struct ScheduledSession: Codable, Sendable, Hashable, Identifiable {
     public var workout: QualityWorkout?
     /// In order.
     public var lifts: [Lift]
+    /// Why a run is the type and length it is. Nil when it was planned before Cadence kept reasons.
+    public var runReason: RunReason?
+    /// What today's recovery takes off the lifts it may change. 0 when nothing.
+    public var recoveryPercentOff = 0
 
     public init(id: UUID, date: Date, modality: Modality, title: String, status: Status = .planned, minutes: Double, half: BodyHalf? = nil, focus: FocusArea? = nil,
-                runKind: RunKind? = nil, workout: QualityWorkout? = nil, lifts: [Lift] = []) {
+                runKind: RunKind? = nil, workout: QualityWorkout? = nil, lifts: [Lift] = [], runReason: RunReason? = nil, recoveryPercentOff: Int = 0) {
         self.id = id
         self.date = date
         self.modality = modality
@@ -69,11 +76,13 @@ public struct ScheduledSession: Codable, Sendable, Hashable, Identifiable {
         self.runKind = runKind
         self.workout = workout
         self.lifts = lifts
+        self.runReason = runReason
+        self.recoveryPercentOff = recoveryPercentOff
     }
 
     /// Changes whenever the athlete changes the session. Worked out from what the session is, so nothing
     /// that edits one can forget to move it on. Weights Cadence works out are left out: recovery and
-    /// progression move those by themselves, and that is not the athlete changing their mind.
+    /// progression move those by themselves, and that is not the athlete changing their mind. So are the reasons.
     public func version(calendar: Calendar) -> String {
         func text(_ value: Any?) -> String { value.map { "\($0)" } ?? "-" }
         var parts = [ScheduleDay.string(date, in: calendar), modality.rawValue, status.rawValue, text(half?.rawValue), text(focus?.rawValue), text(runKind?.rawValue), text(workout?.rawValue)]

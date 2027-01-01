@@ -27,7 +27,7 @@ public struct RecoveryReadings: Sendable, Hashable {
     }
 }
 
-public enum RecoveryLevel: String, Sendable, Hashable {
+public enum RecoveryLevel: String, Sendable, Hashable, CaseIterable {
     case recovered  // every signal in its usual range
     case fair       // one small flag, not enough to change the session
     case low        // lifts trimmed 5%
@@ -39,6 +39,16 @@ public enum RecoveryLevel: String, Sendable, Hashable {
         case .fair: "Fair"
         case .low: "Low"
         case .poor: "Poor"
+        }
+    }
+
+    /// The points that make this level, from the signals added together.
+    public var points: ClosedRange<Int> {
+        switch self {
+        case .recovered: 0...0
+        case .fair: 1...1
+        case .low: 2...3
+        case .poor: 4...5
         }
     }
 
@@ -64,6 +74,37 @@ public struct RecoverySignal: Sendable, Hashable {
     public let points: Int
     /// What is off, as a clause for the headline. Nil when nothing is.
     public let flag: String?
+    /// The days `current` was worked out from.
+    public let days: Window
+    /// The days `baseline` was worked out from, when there is one.
+    public let baselineDays: Window?
+    /// Sleep only: the mean of the last three nights, which is what is held against the baseline.
+    public var recentAverage: Double?
+
+    /// The days of a stretch that had a reading.
+    public struct Window: Sendable, Hashable {
+        public let first: Date
+        public let last: Date
+        /// How many of them had one.
+        public let count: Int
+
+        init?(_ days: [Date]) {
+            guard let first = days.min(), let last = days.max() else { return nil }
+            self.first = first
+            self.last = last
+            count = days.count
+        }
+    }
+}
+
+/// What recovery could not take into account, and what it needs.
+public struct MissingRecoveryInput: Sendable, Hashable {
+    public enum Input: String, Sendable, Hashable {
+        case hrv, restingHeartRate = "resting_heart_rate", sleep
+        case usualHRV = "usual_hrv", usualRestingHeartRate = "usual_resting_heart_rate", usualSleep = "usual_sleep"
+    }
+    public let input: Input
+    public let needs: String
 }
 
 public struct RecoveryStatus: Sendable, Hashable {
@@ -75,6 +116,22 @@ public struct RecoveryStatus: Sendable, Hashable {
     public let level: RecoveryLevel?
 
     public var loadMultiplier: Double { level?.loadMultiplier ?? 1 }
+    public var points: Int { [hrv, restingHeartRate, sleep].compactMap { $0?.points }.reduce(0, +) }
+
+    /// Inputs there were too few readings for. Cadence cannot tell one that was never recorded from one it may not read.
+    public var missing: [MissingRecoveryInput] {
+        var missing: [MissingRecoveryInput] = []
+        if let hrv {
+            if hrv.baseline == nil { missing.append(.init(input: .usualHRV, needs: "Readings on 14 of the 54 days before the last 7. Until then HRV counts for nothing.")) }
+        } else { missing.append(.init(input: .hrv, needs: "Readings on 3 of the last 7 days.")) }
+        if let restingHeartRate {
+            if restingHeartRate.baseline == nil { missing.append(.init(input: .usualRestingHeartRate, needs: "Readings on 10 of the 31 days before the last 3. Until then resting heart rate counts for nothing.")) }
+        } else { missing.append(.init(input: .restingHeartRate, needs: "Readings on 2 of the last 3 days.")) }
+        if let sleep {
+            if sleep.baseline == nil { missing.append(.init(input: .usualSleep, needs: "Sleep on 7 of the 29 nights before the last 3. Until then only a night under 6 hours counts.")) }
+        } else { missing.append(.init(input: .sleep, needs: "Sleep recorded last night.")) }
+        return missing
+    }
 
     /// What is off today, joined into one clause ("HRV is below your normal range and sleep was short").
     public var reason: String? {
@@ -131,12 +188,8 @@ public enum RecoveryAnalysis {
 
         let judged = [hrv?.baseline != nil ? hrv : nil, resting?.baseline != nil ? resting : nil, sleep].compactMap { $0 }
         let level: RecoveryLevel? = judged.isEmpty ? nil : {
-            switch judged.map(\.points).reduce(0, +) {
-            case 0: .recovered
-            case 1: .fair
-            case 2...3: .low
-            default: .poor
-            }
+            let points = judged.map(\.points).reduce(0, +)
+            return RecoveryLevel.allCases.first { $0.points.contains(points) } ?? .poor
         }()
         return RecoveryStatus(asOf: asOf, hrv: hrv, restingHeartRate: resting, sleep: sleep, level: level)
     }
@@ -147,11 +200,11 @@ public enum RecoveryAnalysis {
         // Log first: HRV is skewed, and a drop from 60 to 50 ms matters more than one from 120 to 110.
         let daily = dailyMeans(readings.filter { $0.value > 0 }.map { .init(date: $0.date, value: log($0.value)) }, calendar: calendar)
         let recent = values(in: daily, from: -6, through: 0, today: today, calendar: calendar)
-        guard recent.count >= 3 else { return nil }
+        guard recent.count >= 3, let days = RecoverySignal.Window(days(in: daily, from: -6, through: 0, today: today, calendar: calendar)) else { return nil }
         let current = mean(recent)
         let base = values(in: daily, from: -60, through: -7, today: today, calendar: calendar)
         guard base.count >= 14 else {
-            return RecoverySignal(current: exp(current), baseline: nil, normalRange: nil, points: 0, flag: nil)
+            return RecoverySignal(current: exp(current), baseline: nil, normalRange: nil, points: 0, flag: nil, days: days, baselineDays: nil)
         }
         let baseMean = mean(base)
         let band = 0.5 * standardDeviation(base)
@@ -161,7 +214,8 @@ public enum RecoveryAnalysis {
             baseline: exp(baseMean),
             normalRange: exp(baseMean - band)...exp(baseMean + band),
             points: low ? 2 : 0,
-            flag: low ? "HRV is below your normal range" : nil
+            flag: low ? "HRV is below your normal range" : nil,
+            days: days, baselineDays: .init(self.days(in: daily, from: -60, through: -7, today: today, calendar: calendar))
         )
     }
 
@@ -169,11 +223,11 @@ public enum RecoveryAnalysis {
         let daily = dailyMeans(readings, calendar: calendar)
         let recent = values(in: daily, from: -2, through: 0, today: today, calendar: calendar)
         // Today's figure arrives late in the day, so two of the last three days will do.
-        guard recent.count >= 2 else { return nil }
+        guard recent.count >= 2, let days = RecoverySignal.Window(days(in: daily, from: -2, through: 0, today: today, calendar: calendar)) else { return nil }
         let current = mean(recent)
         let base = values(in: daily, from: -33, through: -3, today: today, calendar: calendar)
         guard base.count >= 10 else {
-            return RecoverySignal(current: current, baseline: nil, normalRange: nil, points: 0, flag: nil)
+            return RecoverySignal(current: current, baseline: nil, normalRange: nil, points: 0, flag: nil, days: days, baselineDays: nil)
         }
         let baseMean = mean(base)
         let rise = current - baseMean
@@ -183,13 +237,14 @@ public enum RecoveryAnalysis {
             baseline: baseMean,
             normalRange: nil,
             points: points,
-            flag: points > 0 ? "resting heart rate is up \(Int(rise.rounded())) bpm" : nil
+            flag: points > 0 ? "resting heart rate is up \(Int(rise.rounded())) bpm" : nil,
+            days: days, baselineDays: .init(self.days(in: daily, from: -33, through: -3, today: today, calendar: calendar))
         )
     }
 
     static func sleepSignal(_ intervals: [DateInterval], today: Date, calendar: Calendar) -> RecoverySignal? {
         let nights = nightlySleepHours(intervals, calendar: calendar)
-        guard let lastNight = nights[today], lastNight > 0 else { return nil }
+        guard let lastNight = nights[today], lastNight > 0, let days = RecoverySignal.Window(days(in: nights, from: -2, through: 0, today: today, calendar: calendar)) else { return nil }
         let recent = values(in: nights, from: -2, through: 0, today: today, calendar: calendar)
         let base = values(in: nights, from: -31, through: -3, today: today, calendar: calendar)
         let baseline = base.count >= 7 ? mean(base) : nil
@@ -200,7 +255,8 @@ public enum RecoveryAnalysis {
         } else {
             nil
         }
-        return RecoverySignal(current: lastNight, baseline: baseline, normalRange: nil, points: flag == nil ? 0 : 1, flag: flag)
+        return RecoverySignal(current: lastNight, baseline: baseline, normalRange: nil, points: flag == nil ? 0 : 1, flag: flag, days: days,
+                              baselineDays: baseline == nil ? nil : .init(self.days(in: nights, from: -31, through: -3, today: today, calendar: calendar)), recentAverage: mean(recent))
     }
 
     // MARK: Helpers
@@ -230,9 +286,12 @@ public enum RecoveryAnalysis {
 
     /// Values for the days `from` to `through` relative to today, inclusive, skipping days without one.
     private static func values(in daily: [Date: Double], from: Int, through: Int, today: Date, calendar: Calendar) -> [Double] {
-        (from...through).compactMap { offset in
-            calendar.date(byAdding: .day, value: offset, to: today).flatMap { daily[$0] }
-        }
+        days(in: daily, from: from, through: through, today: today, calendar: calendar).compactMap { daily[$0] }
+    }
+
+    /// The same stretch, as the days that had a value.
+    private static func days(in daily: [Date: Double], from: Int, through: Int, today: Date, calendar: Calendar) -> [Date] {
+        (from...through).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }.filter { daily[$0] != nil }
     }
 
     private static func mean(_ values: [Double]) -> Double {

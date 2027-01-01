@@ -17,6 +17,7 @@ struct ServerSyncView: View {
                 serverSection
                 sendingSection
                 if server.isOn {
+                    recoverySection
                     claudeSection
                     statusSection
                 }
@@ -72,8 +73,21 @@ struct ServerSyncView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Sends every finished session to this address: sets, effort, notes and records, with the heart rate and calories that came from Apple Health. Your whole history goes the first time, then new and changed sessions after you finish or import one.")
-                Text("Your plan from today on, your exercise settings and your notes on them go too, whenever they change.")
+                Text("Your plan from today on goes too, with why each target was set and a preview of days you haven't planned yet, and so do your exercise settings and notes. They go again whenever they change.")
                 Text("With no signal it waits and goes later. Whoever runs the server has a copy. Deleting a session in Cadence does not delete it from the server.")
+            }
+            .formFooter()
+        }
+    }
+
+    private var recoverySection: some View {
+        Section {
+            Toggle("Send recovery", isOn: Binding(get: { server.sendsRecovery }, set: { server.setSendsRecovery($0) }))
+                .disabled(server.scheduleProblem == .notSupported && !server.sendsRecovery)
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Sends today's recovery with your plan: the level, and the heart rate variability, resting heart rate and sleep averages from Apple Health behind it. Your plan also says when recovery lowered a weight. With this off, it only shows the weight was lowered.")
+                Text("This is health data, so it's off until you turn it on. Only the latest is kept, and turning this off deletes it from the server.")
             }
             .formFooter()
         }

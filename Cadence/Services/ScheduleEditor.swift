@@ -15,6 +15,8 @@ final class ScheduleEditor {
     private var held: Set<UUID> = []
     /// Whether an edit was left for later because its session was on screen.
     private(set) var hasDeferred = false
+    /// What the days not planned yet would hold, for the server alone. Never saved, here or in the store.
+    private var preview: (inputs: PreviewInputs, preview: SchedulePreview)?
 
     private var context: ModelContext { container.mainContext }
     private var calendar: Calendar { coordinator.calendar }
@@ -45,8 +47,9 @@ final class ScheduleEditor {
             half: session.half, focus: session.focus, runKind: session.runKind, workout: session.qualityWorkout,
             lifts: session.orderedExercises.map { exercise in
                 .init(exerciseID: exercise.exerciseID, sets: exercise.targetSets, reps: exercise.repRange, rir: exercise.targetRIR, weightKg: exercise.prescribedWeightKg, isWeightFixed: exercise.isWeightFixed,
-                      setsByHand: exercise.orderedSets.filter { $0.completedAt == nil }.map { .init(index: $0.index, weightKg: $0.weightKg, reps: $0.reps) })
-            }
+                      setsByHand: exercise.orderedSets.filter { $0.completedAt == nil }.map { .init(index: $0.index, weightKg: $0.weightKg, reps: $0.reps) }, reason: exercise.reason)
+            },
+            runReason: session.runReason, recoveryPercentOff: Int(((1 - session.recoveryFactor) * 100).rounded())
         )
     }
 
@@ -67,7 +70,16 @@ final class ScheduleEditor {
         return (try? context.fetch(FetchDescriptor<ScheduleEditRecord>(predicate: #Predicate { $0.statusRaw == applied }, sortBy: [SortDescriptor(\.decidedAt)]))) ?? []
     }
 
-    func export(editing: Bool, now: Date = .now) -> ScheduleExport {
+    /// Works the preview out again if anything it goes by has changed, away from the screen.
+    func refreshPreview(now: Date = .now) async {
+        let container = container, calendar = calendar, thisWeek = coordinator.weekStart(containing: now), current = preview?.inputs
+        let made = await Task.detached(priority: .utility) {
+            try? await HistoryReader(modelContainer: container).preview(thisWeek: thisWeek, now: now, calendar: calendar, unless: current)
+        }.value
+        if let made { preview = made }
+    }
+
+    func export(editing: Bool, sharesRecovery: Bool = false, now: Date = .now) -> ScheduleExport {
         let profile = coordinator.profile(in: context)
         let preferences = (try? context.fetch(FetchDescriptor<ExercisePreference>())) ?? []
         let thisWeek = sessions(from: coordinator.weekStart(containing: now))
@@ -75,15 +87,17 @@ final class ScheduleEditor {
         let upcoming = thisWeek.filter { $0.date >= today }
         let edits = Dictionary(grouping: appliedRecords(), by: \.sessionID)
         let extras = Dictionary(uniqueKeysWithValues: upcoming.map { session in
-            let pace = session.modality == .running && session.status == .planned ? coordinator.runTarget(for: session, in: context).pace : nil
-            return (session.id, ScheduleExport.Extra(pace: pace, edits: (edits[session.id] ?? []).map { ($0.id, $0.reason) }))
+            let isRun = session.modality == .running && session.status == .planned
+            return (session.id, ScheduleExport.Extra(pace: isRun ? coordinator.runTarget(for: session, in: context).pace : nil,
+                                                     paceReason: isRun ? coordinator.paceReason(for: session, in: context) : nil, edits: (edits[session.id] ?? []).map { ($0.id, $0.reason) }))
         })
         let unreported = (try? context.fetch(FetchDescriptor<ScheduleEditRecord>(predicate: #Predicate { !$0.isReported }))) ?? []
         return ScheduleExport(
             sessions: upcoming.map(scheduled), extras: extras, settings: coordinator.exerciseSettings(in: context),
             notes: Dictionary(preferences.map { ($0.exerciseID, $0.notes) }) { first, _ in first }, alwaysIncluded: Set(profile.alwaysIncludedUpper + profile.alwaysIncludedLower),
             equipment: profile.equipment, nextUpper: profile.nextUpperFocus, nextLower: profile.nextLowerFocus, unavailableDays: Set(profile.unavailableDays),
-            plannedWeeks: Set(thisWeek.map(\.weekStart)), editing: editing, results: unreported.map { .init(id: $0.id, status: $0.status, why: $0.why) }, now: now, calendar: calendar
+            plannedWeeks: Set(thisWeek.map(\.weekStart)), editing: editing, results: unreported.map { .init(id: $0.id, status: $0.status, why: $0.why) },
+            preview: preview?.preview, sharesRecovery: sharesRecovery, recovery: coordinator.recovery, now: now, calendar: calendar
         )
     }
 
@@ -166,7 +180,7 @@ final class ScheduleEditor {
             guard let session = session(id) else { return nil }
             if let day { put(session, on: day) }
             if let run { change(session, to: run) }
-            if let slots { fill(session, with: slots, reason: edit.reason) }
+            if let slots { fill(session, with: slots, for: edit) }
             return (session, Dictionary((slots ?? []).compactMap { slot in slot.replaces.map { (slot.exerciseID, $0) } }) { first, _ in first })
         case .add(let modality, let day, let focus, let slots, let run):
             let session = TrainingSession(date: day, modality: modality, plannedMinutes: 0, weekStart: coordinator.weekStart(containing: day))
@@ -179,13 +193,14 @@ final class ScheduleEditor {
                 if let slots {
                     session.half = focus.half
                     session.focus = focus
-                    fill(session, with: slots, reason: edit.reason)
+                    fill(session, with: slots, for: edit)
                 } else {
                     coordinator.fill(session, with: .lift(focus), in: context)
                 }
             case .running:
                 coordinator.fill(session, with: .run(run.kind ?? .easy), in: context)
                 change(session, to: run)
+                explain(session) { $0.typeFrom = .claude }
             case .yoga:
                 coordinator.fill(session, with: .yoga, in: context)
             }
@@ -202,12 +217,27 @@ final class ScheduleEditor {
     }
 
     private func change(_ session: TrainingSession, to run: ScheduleRules.Run) {
-        if let kind = run.kind, kind != session.runKind { coordinator.fill(session, with: .run(kind), in: context) }
-        if let workout = run.workout { session.qualityWorkout = workout }
-        if let minutes = run.minutes { session.plannedMinutes = Double(minutes) }
+        if let kind = run.kind, kind != session.runKind {
+            coordinator.fill(session, with: .run(kind), in: context)
+            explain(session) { $0.typeFrom = .claude }
+        }
+        if let workout = run.workout {
+            session.qualityWorkout = workout
+            explain(session) { $0.workoutFrom = .claude }
+        }
+        if let minutes = run.minutes {
+            session.plannedMinutes = Double(minutes)
+            explain(session) { $0.minutesFrom = .claude; $0.budget = nil }
+        }
     }
 
-    private func fill(_ session: TrainingSession, with slots: [ScheduleRules.Slot], reason: String) {
+    private func explain(_ session: TrainingSession, _ change: (inout RunReason) -> Void) {
+        var reason = session.runReason ?? .unknown
+        change(&reason)
+        session.runReason = reason
+    }
+
+    private func fill(_ session: TrainingSession, with slots: [ScheduleRules.Slot], for edit: ScheduleEdit) {
         let old = session.orderedExercises
         let kept = Set(slots.compactMap(\.origin))
         for (index, exercise) in old.enumerated() where !kept.contains(index) {
@@ -227,7 +257,7 @@ final class ScheduleEditor {
             } else {
                 let half = session.half ?? movement.half
                 let request = StrengthSessionRequest(half: half, focus: session.focus ?? FocusArea.areas(for: half)[0], history: history, readiness: readiness.loadMultiplier,
-                                                     readinessReason: readiness.cutReason, setReduction: readiness.setReduction, bodyweightKg: bodyweight)
+                                                     readinessReason: readiness.cutReason, loadReadiness: readiness.loadOnlyMultiplier, setReduction: readiness.setReduction, bodyweightKg: bodyweight)
                 exercise = PlannedExercise(prescription: WorkoutGenerator.prescription(adding: movement, for: request), order: order)
                 session.exercises.append(exercise)
             }
@@ -237,6 +267,12 @@ final class ScheduleEditor {
             let scheme = SetScheme(sets: target.sets ?? before.sets, reps: target.reps ?? before.reps, rir: target.rir ?? before.rir)
             if exercise.plannerScheme == nil { exercise.plannerScheme = before }
             exercise.scheme = scheme
+            exercise.explain { why in
+                if target.sets != nil { why.setsFrom = .claude; why.setsTakenOff = 0 }
+                if target.reps != nil { why.repsFrom = .claude }
+                if target.rir != nil { why.rirFrom = .claude }
+                if target.weightKg != nil { why.weight = .claude(editID: edit.id) }
+            }
             let hasNewReps = scheme.reps != before.reps || scheme.rir != before.rir
             for set in exercise.sets where hasNewReps || target.weightKg != nil || set.index >= scheme.sets {
                 exercise.sets.removeAll { $0 === set }
@@ -246,13 +282,11 @@ final class ScheduleEditor {
                 exercise.isDeload = exercise.isDeload && weight <= exercise.prescribedWeightKg ?? 0
                 exercise.prescribedWeightKg = weight
                 exercise.isWeightFixed = true
-                exercise.rationale = "Claude set this weight. \(reason)"
+                exercise.rationale = "Claude set this weight. \(edit.reason)"
             } else if hasNewReps {
                 let result = Progression.nextLoad(for: movement, history: history, repRange: scheme.reps, targetRIR: scheme.rir, readiness: readiness.loadMultiplier,
-                                                  readinessReason: readiness.cutReason, bodyweightKg: bodyweight)
-                exercise.prescribedWeightKg = result.weightKg
-                exercise.rationale = result.rationale
-                exercise.isDeload = result.decision == .deload
+                                                  readinessReason: readiness.cutReason, loadReadiness: readiness.loadOnlyMultiplier, bodyweightKg: bodyweight)
+                exercise.prescribe(result)
                 exercise.isWeightFixed = false
             }
         }

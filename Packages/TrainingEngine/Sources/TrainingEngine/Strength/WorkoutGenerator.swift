@@ -20,6 +20,8 @@ public struct StrengthSessionRequest: Sendable {
     public var readiness: Double
     /// Why `readiness` trims load, when recovery rather than load is the reason.
     public var readinessReason: String?
+    /// What training load alone calls for, where `readiness` is lower because of recovery. See `Progression.nextLoad`.
+    public var loadReadiness: Double?
     /// Sets removed from every non-isolation movement when load is running high.
     public var setReduction: Int
     /// Any stable integer. Changing it rotates accessory choices.
@@ -40,6 +42,7 @@ public struct StrengthSessionRequest: Sendable {
         history: [ExerciseHistoryEntry] = [],
         readiness: Double = 1.0,
         readinessReason: String? = nil,
+        loadReadiness: Double? = nil,
         setReduction: Int = 0,
         variationSeed: Int = 0,
         bodyweightKg: Double = 0,
@@ -54,6 +57,7 @@ public struct StrengthSessionRequest: Sendable {
         self.history = history
         self.readiness = readiness
         self.readinessReason = readinessReason
+        self.loadReadiness = loadReadiness
         self.setReduction = setReduction
         self.variationSeed = variationSeed
         self.bodyweightKg = bodyweightKg
@@ -94,6 +98,7 @@ public struct GeneratedStrengthSession: Sendable, Hashable {
 public enum WorkoutGenerator {
     private struct Slot {
         enum Target { case focus, antagonist, balance, finisher }
+        let name: SlotName
         let target: Target
         let roles: [ExerciseRole]
         let scheme: SetScheme
@@ -107,12 +112,12 @@ public enum WorkoutGenerator {
     public static let finisherScheme = SetScheme(sets: 2, reps: 12...15, rir: 1)
 
     private static let slots: [Slot] = [
-        Slot(target: .focus, roles: [.compound], scheme: openerScheme),
-        Slot(target: .antagonist, roles: [.compound], scheme: compoundScheme),
-        Slot(target: .focus, roles: [.accessory, .compound], scheme: secondaryScheme),
-        Slot(target: .balance, roles: [.accessory, .compound], scheme: accessoryScheme),
-        Slot(target: .focus, roles: [.isolation], scheme: isolationScheme),
-        Slot(target: .finisher, roles: [.isolation], scheme: finisherScheme),
+        Slot(name: .focusOpener, target: .focus, roles: [.compound], scheme: openerScheme),
+        Slot(name: .oppositeCompound, target: .antagonist, roles: [.compound], scheme: compoundScheme),
+        Slot(name: .focusSecond, target: .focus, roles: [.accessory, .compound], scheme: secondaryScheme),
+        Slot(name: .balance, target: .balance, roles: [.accessory, .compound], scheme: accessoryScheme),
+        Slot(name: .focusIsolation, target: .focus, roles: [.isolation], scheme: isolationScheme),
+        Slot(name: .finisher, target: .finisher, roles: [.isolation], scheme: finisherScheme),
     ]
 
     public static func generate(_ request: StrengthSessionRequest) -> GeneratedStrengthSession {
@@ -131,7 +136,7 @@ public enum WorkoutGenerator {
             let isFocus = slot.target == .focus
             let sets = slot.scheme.sets + (isFocus && slot.roles.contains(.compound) && index > 0 ? 1 : 0)
             let scheme = SetScheme(sets: sets, reps: slot.scheme.reps, rir: slot.scheme.rir)
-            prescriptions.append(prescription(for: exercise, slotScheme: scheme, isFocus: isFocus, request: request))
+            prescriptions.append(prescription(for: exercise, slot: .init(name: slot.name, scheme: scheme), isFocus: isFocus, request: request))
         }
 
         for exercise in added {
@@ -155,13 +160,14 @@ public enum WorkoutGenerator {
 
     /// The prescription for an always-included movement, progressed from its own history like any slot.
     public static func prescription(adding exercise: Exercise, for request: StrengthSessionRequest) -> ExercisePrescription {
-        prescription(for: exercise, slotScheme: addedScheme(for: exercise.role), isFocus: false, request: request)
+        prescription(for: exercise, slot: .init(name: .addedByRole, scheme: addedScheme(for: exercise.role)), isFocus: false, request: request)
     }
 
     /// Prescribes a movement: the athlete's own sets and reps if it has them, else the slot's.
-    private static func prescription(for exercise: Exercise, slotScheme: SetScheme, isFocus: Bool, request: StrengthSessionRequest) -> ExercisePrescription {
-        let plannerScheme = slotScheme.reduced(by: request.setReduction, for: exercise.role)
-        let scheme = exercise.settings.scheme?.reduced(by: request.setReduction, for: exercise.role) ?? plannerScheme
+    private static func prescription(for exercise: Exercise, slot: TargetReason.Slot, isFocus: Bool, request: StrengthSessionRequest) -> ExercisePrescription {
+        let plannerScheme = slot.scheme.reduced(by: request.setReduction, for: exercise.role)
+        let wanted = exercise.settings.scheme ?? slot.scheme
+        let scheme = wanted.reduced(by: request.setReduction, for: exercise.role)
         let progression = Progression.nextLoad(
             for: exercise,
             history: request.history,
@@ -169,6 +175,7 @@ public enum WorkoutGenerator {
             targetRIR: scheme.rir,
             readiness: request.readiness,
             readinessReason: request.readinessReason,
+            loadReadiness: request.loadReadiness,
             bodyweightKg: request.bodyweightKg
         )
         return ExercisePrescription(
@@ -180,7 +187,8 @@ public enum WorkoutGenerator {
             isFocus: isFocus,
             rationale: progression.rationale,
             plannerScheme: plannerScheme,
-            isDeload: progression.decision == .deload
+            isDeload: progression.decision == .deload,
+            reason: TargetReason(slot: slot, schemeFrom: exercise.settings.scheme == nil ? .slot : .ownSettings, setsTakenOff: wanted.sets - scheme.sets, weight: progression.reason)
         )
     }
 
