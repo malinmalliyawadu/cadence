@@ -68,7 +68,9 @@ No account, no tracking, no analytics. Your training stays on your iPhone unless
 
 ### What's new
 
-First release.
+On a day your recovery or training load lowers your weights, the cut now comes off the weight you had earned, so a low day never asks for more.
+
+If you send your training to your own server, your plan now says why each target was set and shows a preview of the next two weeks. You can also choose to send your recovery. That is off until you turn it on.
 
 ### App Review notes
 
