@@ -70,7 +70,12 @@ No account, no tracking, no analytics. Your training stays on your iPhone unless
 
 On a day your recovery or training load lowers your weights, the cut now comes off the weight you had earned, so a low day never asks for more.
 
-If you send your training to your own server, your plan now says why each target was set and shows a preview of the next two weeks. You can also choose to send your recovery. That is off until you turn it on.
+If you run a server of your own, Cadence can now work with it. Each part is off until you turn it on, in Settings, Send to my server.
+
+- Send each finished session to your server as you train, with your whole history the first time.
+- Send your plan and exercise settings too, with why each target was set and a preview of the next two weeks.
+- Let Claude change sessions you haven't started. Each one says what changed and why, and one tap undoes it.
+- Send your recovery, with the averages behind it.
 
 ### App Review notes
 
